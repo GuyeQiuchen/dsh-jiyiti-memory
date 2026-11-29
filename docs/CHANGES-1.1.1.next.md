@@ -21,7 +21,9 @@
   - 同一区间已写过就跳过，不重复调模型；
   - 不碰人工页、家规、结构文件，不走 `mem_page` 的 agent 校验。
 - 失败兜底：模型服务不可用、无路由、超时、JSON 坏、没有可用条目，都写一条 stub。
-- 默认关闭；在 profile 的 `fish-memory` 配置里把 `autoInterval` 设为 `true` 才启用。
+- 新增 `mem_migrate` 工具：把 `migrateRecords` 暴露出来，补页里有节但没记录的 `legacy` 记录；默认 `dryRun: true`，显式 `false` 才写 sidecar。
+- 加载时自动补记录：`apply()` 先 `ensureHome()`，再 `autoMigrate()`；`mem_audit` 发现 `missing > 0` 就自动补 `legacy`，干净库不写 sidecar。状态落 `.fish-memory/auto-migrate.json`。
+- 默认打开；在 profile 的 `fish-memory` 配置里把 `autoInterval` 设为 `false` 可关掉。
 
 ## 和交接单的关系
 
@@ -31,7 +33,7 @@
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `autoInterval` | `false` | 总开关；打开后每次压缩多一次模型调用 |
+| `autoInterval` | `true` | 总开关；关掉后不再多一次模型调用 |
 | `autoIntervalPage` | `journal/intervals` | 区间页目录，按天一个文件 |
 | `autoIntervalMaxChars` | `20000` | 喂给模型的原文上限 |
 | `autoIntervalMaxOutputTokens` | `1200` | 模型输出上限 |
@@ -40,4 +42,4 @@
 
 ## 验证
 
-`node --test test/*.mjs`：123 项通过，0 失败（新增 6 项区间记忆测试）。
+`node --test test/*.mjs`：127 项通过，0 失败（新增 6 项区间记忆 + 2 项 `mem_migrate` + 3 项加载自动迁移）。

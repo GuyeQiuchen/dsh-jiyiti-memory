@@ -43,6 +43,7 @@ import { bumpMetric, metricsLine } from './lib/metrics.js'
 // —— 压缩线模块（可删）：删掉这一行、lib/compact.js、boot 里那一段即可
 import { compactionLine } from './lib/compact.js'
 import { runAutoInterval } from './lib/auto-interval.js'
+import { autoMigrate, readAutoMigrate } from './lib/auto-migrate.js'
 import { readSeqRange } from './lib/seqread.js'
 // —— 旧页提醒模块（可删）：删掉这一行、lib/oldpage.js、boot 里那一段即可
 import { oldPageLine } from './lib/oldpage.js'
@@ -57,8 +58,8 @@ const DEFAULTS = {
   answerMode: 'strict',
   // 到期自动生成整理草案；关掉就回到「模型自己调 mem_consolidate」的旧流程。
   autoConsolidate: true,
-  // 压缩后主动调模型写一条区间记忆。默认关闭；打开后每次压缩多一次模型调用。
-  autoInterval: false,
+  // 压缩后主动调模型写一条区间记忆。默认打开；关掉后每次压缩不再多一次模型调用。
+  autoInterval: true,
   autoIntervalPage: 'journal/intervals',
   autoIntervalMaxChars: 20000,
   autoIntervalMaxOutputTokens: 1200,
@@ -564,6 +565,7 @@ class Store {
       // 自动区间记忆：打开后，压缩事件会主动写 journal/intervals/。
       autoInterval: this.config?.autoInterval === true,
       autoIntervalPage: String(this.config?.autoIntervalPage ?? 'journal/intervals'),
+      autoMigrate: readAutoMigrate(this.root),
       // —— 度量模块（可删）：一次都没调过召回就是空串，不占地方
       metrics: metricsLine(this.root),
       bootPreview: boot,
@@ -581,6 +583,14 @@ export function apply(ctx, config = {}) {
   // 插件卸载时打断还在跑的模型调用；不打断也不会写坏页，只是白花一次。
   const autoIntervalAbort = new AbortController()
   ctx.effect(() => () => autoIntervalAbort.abort())
+  // 旧库/搬来的库可能只有页、没有记录：加载时补一次 legacy 记录，
+  // 不然 mem_audit 会一直报 missing，而模型只能看不能修。
+  try {
+    store.ensureHome()
+    autoMigrate(store)
+  } catch (error) {
+    console.warn(`[dsh-jiyiti-memory] auto migrate failed: ${String(error?.message ?? error)}`)
+  }
   // 2026-11-27 M0-1：装完/加载后留一行「时间 + 版本」，装没装、什么时候加载的一眼可见。
   // 和鲫鱼那边同一个思路：文件在，就说明这次真加载了；诊断失败不许影响加载。
   try {

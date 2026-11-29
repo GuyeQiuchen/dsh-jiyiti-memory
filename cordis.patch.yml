@@ -8,6 +8,7 @@
       name: 'dsh-jiyiti-memory'
       config:
         memoryRoot: ''
+        autoInterval: true
         bootMaxChars: 1400
         recallMaxChars: 1600
         maxRecallResults: 6

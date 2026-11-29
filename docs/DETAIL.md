@@ -29,6 +29,9 @@
 | `mem_records` | 只读：按页/状态查看结构化记录 |
 | `mem_lifecycle` | 改记录状态：`supersede` / `archive` / `expire`（只改 sidecar，不改正文） |
 | `mem_audit` | 只读：检查记录层与页面的 missing/orphan/duplicate/invalid，以及 expiredActive/dangling 生命周期问题 |
+| `mem_migrate` | 修复记录层：给页里有节但没记录的节补 `legacy` 记录，清掉非内容页旧记录；默认 `dryRun: true`，显式 `false` 才落盘 |
+
+加载时还会自动做一次同样的修复：`apply()` 在 `ensureHome()` 后调用 `autoMigrate()`；只有 `mem_audit` 报 `missing > 0` 才补，干净库不写 sidecar。结果落 `.fish-memory/auto-migrate.json`。 `mem_status` 会带最近一次 `autoMigrate` 结果（没跑过是 `null`）。
 | `mem_conflicts` | 只读：找内容高度重叠的节（重复/冲突候选），不判语义矛盾 |
 | `rule_add` | 往家规注入区追加一条规矩（`short` 短语进注入区，`raw` 原话进修正记录表），超预算返回 `over_budget` |
 | `rule_status` | 看家规注入区占了多少字符、还剩多少、是否被截断 |
@@ -75,7 +78,7 @@
 | `diaryHours` | 24 | 多久没写就提醒一次 |
 | `tidyHours` | 24 | 多久没整理就提醒一次 |
 | `autoConsolidate` | true | 到期自动生成 A/B/C 草案；false 退回模型手动调 `mem_consolidate` |
-| `autoInterval` | false | 压缩后插件主动调模型写区间页；打开后每次压缩多一次模型调用 |
+| `autoInterval` | true | 压缩后插件主动调模型写区间页；关掉后不再多一次模型调用 |
 | `autoIntervalPage` | `journal/intervals` | 区间页目录，按天一个文件 |
 | `autoIntervalMaxChars` | 20000 | 喂给模型的原文上限 |
 | `autoIntervalMaxOutputTokens` | 1200 | 模型输出上限 |

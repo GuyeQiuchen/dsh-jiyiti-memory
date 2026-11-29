@@ -31,7 +31,10 @@ import { indexLines, logLines, growthText } from './lib/boot-display.js'
 import { flattenText, clip } from './lib/text.js'
 import { bootTextSync, workBrief } from './lib/boot.js'
 import { headLines, seqNear, hitLines, queryHint, recall, sourceTag } from './lib/recall-view.js'
-import { appendLog, appendLogOnce, originLine, appendPage } from './lib/writeback.js'
+import { appendLog, appendLogOnce, originLine, appendPage, writeSystemPage } from './lib/writeback.js'
+import { findConflicts } from './lib/conflicts.js'
+import { readRecords, checkRecords as auditRecords, supersede as supersedeRecord, archive as archiveRecord, expire as expireRecord, migrateRecords, hideSections, recordsByPage, hiddenSectionsForPage, normalizeScope, recordScope, DEFAULT_SCOPE } from './lib/records.js'
+import { createStorage } from './lib/storage.js'
 import { draftLine, expireDrafts, writeDraft } from './lib/drafts.js'
 import { lossPath, mustKeepLines, looksLikeConstraint, termsOf, survivalCheck, liveText, recordLoss, clearLoss, lossWarning } from './lib/survival.js'
 // —— 硬信息判定（可删）：删掉这一行、lib/hardinfo.js、queryHint 里那两行即可
@@ -39,6 +42,7 @@ import { lossPath, mustKeepLines, looksLikeConstraint, termsOf, survivalCheck, l
 import { bumpMetric, metricsLine } from './lib/metrics.js'
 // —— 压缩线模块（可删）：删掉这一行、lib/compact.js、boot 里那一段即可
 import { compactionLine } from './lib/compact.js'
+import { runAutoInterval } from './lib/auto-interval.js'
 import { readSeqRange } from './lib/seqread.js'
 // —— 旧页提醒模块（可删）：删掉这一行、lib/oldpage.js、boot 里那一段即可
 import { oldPageLine } from './lib/oldpage.js'
@@ -53,7 +57,15 @@ const DEFAULTS = {
   answerMode: 'strict',
   // 到期自动生成整理草案；关掉就回到「模型自己调 mem_consolidate」的旧流程。
   autoConsolidate: true,
-  bootMaxChars: 2000,
+  // 压缩后主动调模型写一条区间记忆。默认关闭；打开后每次压缩多一次模型调用。
+  autoInterval: false,
+  autoIntervalPage: 'journal/intervals',
+  autoIntervalMaxChars: 20000,
+  autoIntervalMaxOutputTokens: 1200,
+  autoIntervalTimeoutMs: 60000,
+  autoIntervalProvider: '',
+  autoIntervalModel: '',
+  bootMaxChars: 1400,
   moodMaxChars: 320,
   recallMaxChars: 1600,
   maxRecallResults: 6,
@@ -83,6 +95,10 @@ const DEFAULTS = {
   // 日记：默认开、一天一篇。关掉只是不再提醒，写过的页照旧。
   diary: true,
   diaryHours: 24,
+  // P3：记录归属的作用域。写页不填 scope 落这里；召回默认只看这里，'all' 跨作用域。
+  scope: DEFAULT_SCOPE,
+  // P4：页面存储实现。当前只认 markdown；Store 构造时也可直接注入适配器（测试用）。
+  storage: 'markdown',
 }
 
 
@@ -108,11 +124,24 @@ function resolveRoot(config) {
 }
 
 class Store {
-  constructor(root, config) {
+  constructor(root, config, options = {}) {
     this.root = root
     // 合并默认值：单测和外部调用常只传 {}，裸 config 会让 clip(text, undefined) 把 boot 截成空壳
     this.config = { ...DEFAULTS, ...(config ?? {}) }
     this.cache = new Map()
+    // P4：页面 I/O 全交给存储适配器。第三种参数或 config.storage 是对象时直接注入（测试用内存适配器）。
+    const opts = options !== null && typeof options === 'object' && typeof options.read === 'function'
+      ? { storage: options }
+      : (options ?? {})
+    const configured = this.config?.storage
+    const injected = opts.storage !== undefined
+      ? opts.storage
+      : (configured !== null && typeof configured === 'object' ? configured : null)
+    this.storage = injected ?? createStorage({
+      kind: typeof configured === 'string' ? configured : 'markdown',
+      root,
+      cache: this.cache,
+    })
     // 最近一条主人说的话：自动提示拿它去检索，没有就不提示
     this.lastQuery = ''
     // 上一次提示过的「话+页」，同一对只记一次热度
@@ -236,55 +265,32 @@ class Store {
     if (clean !== '') this.lastQuery = clean.slice(0, 400)
   }
 
+  /** P4：页面寻址委托给存储适配器，上层不再自己拼根目录。 */
   file(rel) {
-    return path.join(this.root, rel)
+    return this.storage.file(rel)
   }
 
+  /** 读一页；读不到返回空串（旧行为）。缓存由适配器维护。 */
   read(rel) {
-    const full = this.file(rel)
-    try {
-      const stat = statSync(full)
-      const cached = this.cache.get(full)
-      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.text
-      if (stat.isDirectory()) return ''
-      const text = readFileSync(full, 'utf8')
-      this.cache.set(full, { mtimeMs: stat.mtimeMs, size: stat.size, text })
-      return text
-    } catch {
-      return ''
-    }
+    return this.storage.read(rel)
+  }
+
+  /** 清掉一页的读缓存（rel 是记忆根内相对路径）。 */
+  invalidate(rel) {
+    return this.storage.invalidate(rel)
   }
 
   listPages() {
-    return this.scanPages().pages
+    return this.storage.listPages()
   }
 
   /**
    * 扫所有记忆页，并报告这次扫得全不全。
-   * 读不到的目录（权限、占用、被删）只跳过，但必须让调用方知道，
-   * 否则「没扫到」会被当成「页不存在」，索引行就被删了。
+   * 实现已搬进存储适配器；Store 只转交，调用方口径不变。
    * @returns {{pages: string[], complete: boolean}}
    */
   scanPages() {
-    const out = []
-    let complete = true
-    const walk = (dir, prefix) => {
-      let entries = []
-      try {
-        entries = readdirSync(dir, { withFileTypes: true })
-      } catch {
-        complete = false
-        return
-      }
-      for (const entry of entries) {
-        if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
-        const rel = prefix ? `${prefix}/${entry.name}` : entry.name
-        if (entry.isDirectory()) walk(path.join(dir, entry.name), rel)
-        else if (entry.name.endsWith('.md')) out.push(rel)
-      }
-    }
-    walk(this.root, '')
-    return { pages: out, complete }
+    return this.storage.scanPages()
   }
 
   personaLine() {
@@ -427,16 +433,41 @@ class Store {
   /**
    * 检索的原始结果：每页命中几个词、几行、分数多少。recall 和自动提示共用
    * @param query - 查询
+   * @param scope - 作用域；不填用 config.scope，'all' 表示跨作用域
    * @returns `{ terms, hits }`
    */
-  searchHits(query) {
+  searchHits(query, scope) {
     // 2026-11-28 P3：检索打分搬进 lib/engine/rank.js，这里只负责「把页读好递过去」。
     // legacy 模式与改造前逐字节等价（同一套分词、同一公式、log.md 同样排最后）。
+    const activeScope = normalizeScope(scope, normalizeScope(this.config?.scope, DEFAULT_SCOPE))
     const rels = this.listPages().filter((rel) => rel !== 'MEMORY.md' && rel !== 'index.md')
+    // P3：排序前先按「失效 + 作用域」把节剔掉——命中行数、挑出的行、BM25 的长度
+    // 都按可见内容算。页里没有记录的节视为 user:default；记录缺 scope 也一样。
+    let byPage = new Map()
+    try {
+      byPage = recordsByPage(this.root)
+    } catch {
+      byPage = new Map()
+    }
     const pages = []
     for (const rel of rels) {
       try {
-        pages.push({ rel, text: this.read(rel) })
+        const text = this.read(rel)
+        const hidden = hiddenSectionsForPage(text, byPage.get(rel), activeScope)
+        const visible = hidden.size > 0 ? hideSections(text, hidden) : text
+        const dated = (value) => (String(value).match(/^##\s+\[/gm) ?? []).length
+        const totalSections = dated(text)
+        // 非默认作用域下，没有记录归属的整页（纯正文页/结构页）视为 user:default，直接跳过。
+        if (totalSections === 0 && activeScope !== 'all' && activeScope !== DEFAULT_SCOPE) continue
+        // 整页的日期节都被藏掉时，标题/frontmatter 不该单独把页留在候选里。
+        if (totalSections > 0 && dated(visible) === 0) continue
+        // 非默认作用域下，页首的标题/旧摘要没有 scope 归属，一并排除，避免跨作用域串词。
+        const scoped = activeScope !== 'all' && activeScope !== DEFAULT_SCOPE && totalSections > 0
+          ? visible.slice(visible.search(/^##\s+\[/m))
+          : visible
+        if (scoped.split(/\r?\n/).some((line) => line.trim() !== '' && !/^(title|tags|type|date|salience|last_access|summary|sources):|^---$/.test(line.trim()))) {
+          pages.push({ rel, text: scoped })
+        }
       } catch {
         /* 读不到的页跳过，和以前一样不影响其它页 */
       }
@@ -462,13 +493,13 @@ class Store {
   // 2026-11-28 P3-S5：实现在 lib/recall-view.js。
   headLines(rel, max = 6) { return headLines(this, rel, max) }
 
-  seqNear(rel, terms) { return seqNear(this, rel, terms) }
+  seqNear(rel, terms, text = undefined) { return seqNear(this, rel, terms, text) }
 
   hitLines(rel, terms, max = 3) { return hitLines(this, rel, terms, max) }
 
   queryHint() { return queryHint(this) }
 
-  recall(query) { return recall(this, query) }
+  recall(query, scope) { return recall(this, query, scope) }
 
   sourceTag(source) { return sourceTag(this, source) }
 
@@ -479,7 +510,26 @@ class Store {
 
   originLine(origin) { return originLine(origin) }
 
-  appendPage(page, body, source, origin) { return appendPage(this, page, body, source, origin) }
+  appendPage(page, body, source, origin, quote = '', scope = undefined) { return appendPage(this, page, body, source, origin, 'agent', quote, scope) }
+
+  // 2026-11-29：系统/插件写页走这条，不要求人给 seq，来源自动补。
+  writeSystemPage(page, body, source, scope = undefined) { return writeSystemPage(this, page, body, source, scope) }
+
+  // 2026-11-29：记录层只读/生命周期，不改页正文。
+  // 返回前在内存里补默认 scope（旧记录缺字段也照样显示 user:default），不写回文件。
+  records() { return readRecords(this.root).map((record) => ({ ...record, scope: recordScope(record) })) }
+
+  checkRecords() { return auditRecords(this) }
+
+  findConflicts(options) { return findConflicts(this, options) }
+
+  migrateRecords(options) { return migrateRecords(this, options) }
+
+  supersede(oldId, newId) { return supersedeRecord(this.root, oldId, newId) }
+
+  archive(id) { return archiveRecord(this.root, id) }
+
+  expire(id, date) { return expireRecord(this.root, id, date) }
 
   // 2026-11-28 A2：实现在 lib/index-edit.js，这里只留薄委托。
   checkIndex() { return checkIndex(this) }
@@ -504,12 +554,16 @@ class Store {
       growthChars: this.growthText().length,
       growthMaxChars: this.config.maxGrowthChars,
       pages: pages.length,
+      records: this.records().length,
       indexEntries: indexPaths(this.read('index.md')).length,
       // 2026-11-22 为什么改：logLines() 是按文件顺序返回的（新的在后），取 [0] 拿到的是
       // 倒数第二条。写一条 log 再 mem_status 核对，会以为没写进去、于是重复写。
       recentLog: log[log.length - 1] ?? '',
       // —— 引擎兜底状态：正常时两条都是 null，兜底过才带错误摘要
       engineFallback: this.engineFallback,
+      // 自动区间记忆：打开后，压缩事件会主动写 journal/intervals/。
+      autoInterval: this.config?.autoInterval === true,
+      autoIntervalPage: String(this.config?.autoIntervalPage ?? 'journal/intervals'),
       // —— 度量模块（可删）：一次都没调过召回就是空串，不占地方
       metrics: metricsLine(this.root),
       bootPreview: boot,
@@ -524,6 +578,9 @@ export { Store }
 export function apply(ctx, config = {}) {
   const settings = { ...DEFAULTS, ...config }
   const store = new Store(resolveRoot(config), settings)
+  // 插件卸载时打断还在跑的模型调用；不打断也不会写坏页，只是白花一次。
+  const autoIntervalAbort = new AbortController()
+  ctx.effect(() => () => autoIntervalAbort.abort())
   // 2026-11-27 M0-1：装完/加载后留一行「时间 + 版本」，装没装、什么时候加载的一眼可见。
   // 和鲫鱼那边同一个思路：文件在，就说明这次真加载了；诊断失败不许影响加载。
   try {
@@ -688,6 +745,24 @@ export function apply(ctx, config = {}) {
         try {
           if (event?.type !== 'compaction/summary') return
           store.handleCompaction(session, event)
+          if (settings.autoInterval === true) {
+            let llm
+            try {
+              llm = typeof ctx.get === 'function' ? ctx.get('llm') : undefined
+            } catch {
+              llm = undefined
+            }
+            runAutoInterval({
+              store,
+              llm,
+              session,
+              event,
+              config: settings,
+              signal: autoIntervalAbort.signal,
+            }).catch((error) => {
+              console.warn(`[dsh-jiyiti-memory] auto interval failed: ${String(error?.message ?? error)}`)
+            })
+          }
         } catch (error) {
           console.warn(`[dsh-jiyiti-memory] survival check failed: ${String(error?.message ?? error)}`)
         }

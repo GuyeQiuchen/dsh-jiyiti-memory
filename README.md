@@ -90,6 +90,12 @@
 
 ## 变更
 
+- **1.1.1.next（2026-11-29）**：自动区间记忆（可选）。压缩完成后插件主动调一次模型，把这段写成 `journal/intervals/` 下的区间页；条目必须带真实 seq，模型失败写 stub，同一区间不重复。默认关闭，profile 里 `autoInterval: true` 才启用；不碰交接单、不改鲫鱼。细节见 `docs/CHANGES-1.1.1.next.md`。
+- **1.1.0.next（2026-11-29）**：记忆内核验收版。seq 来源做存在性 + 摘句核对；记录层加 lifecycle 审计、`mem_conflicts` 重叠候选；P3 记录级 `scope`、P4 `lib/storage.js` 页面存储适配；旧 0.8.x 状态行清理。细节见 `docs/CHANGES-1.1.0.next.md`。
+- **0.7.10（2026-11-29）**：召回按节剔除失效内容。`searchHits` 在排序前去掉 archived/superseded/expired/validTo 到期的节，同页有效节不再被连坐；BM25 不变。细节见 `docs/CHANGES-0.7.10.md`。
+- **0.7.9（2026-11-29）**：加 sidecar 记录层——每个 `## [日期]` 节有稳定 id、来源、状态、有效期；支持 `supersede/archive/expire`、`mem_records`、`mem_audit`；BM25 不变，整页失效默认跳过。旧页补 100 条内容页 legacy 记录，结构页不进入；正文不动。细节见 `docs/CHANGES-0.7.9.md`。
+- **0.7.8（2026-11-29）**：写页来源重做。模型写页必须给 seq/file/tool/journal，不再接受「无 seq」；事实页拒绝 inferred；系统写页自动补来源。不再做 0.8.x 的状态机、积压提示。细节见 `docs/CHANGES-0.7.8.md`。
+- **0.7.7（2026-11-28）**：修 `personaLine()` 对旧 SOUL 写法（`- **我的名字**：`）的兼容，boot 里名字/称呼不再消失。细节见 `docs/CHANGES-0.7.7.md`。
 - **0.7.6（2026-11-28）**：整理草案改为**到期自动生成**（boot 里 `autoConsolidate`），模型不再需要先调 `mem_consolidate`；模型只负责决定合并/折指针/丢弃。`autoConsolidate: false` 可退回旧流程。细节见 `docs/CHANGES-0.7.6.md`。
 - **0.7.5（2026-11-28）**：引擎转正：`searchMode` / `answerMode` 默认 bm25 / strict；legacy 只在引擎抛错时自动兜底并告警（boot、mem_recall、`mem_status`、`.engine-fallback.log`）。细节见 `docs/CHANGES-0.7.5.md`。
 - **0.7.4（2026-11-28）**：包改名 `dsh-jiyiti-memory`；封包不再携带个人评测集（`tools/eval-*.json`），`tools/` 只发脚本。细节见 `docs/CHANGES-0.7.4.md`。

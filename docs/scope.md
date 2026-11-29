@@ -18,7 +18,7 @@
 | 接口 | 内容 |
 |---|---|
 | 记忆根目录 | `$DSH_HOME/memory`（或 `memoryRoot`）；页面是 markdown，`index.md` 是目录，`log.md` 是流水 |
-| 工具 | `mem_recall` / `mem_live` / `mem_seq` / `mem_log` / `mem_page` / `mem_status` / `rule_add` / `rule_status` / `mood_set` / `mem_harvest` / `mem_consolidate` / `mem_drafts` / `mem_diary` |
+| 工具 | `mem_recall` / `mem_live` / `mem_seq` / `mem_log` / `mem_page` / `mem_status` / `mem_records` / `mem_audit` / `mem_lifecycle` / `mem_conflicts` / `rule_add` / `rule_status` / `mood_set` / `mem_harvest` / `mem_consolidate` / `mem_drafts` / `mem_diary` |
 | 注入块 | 每轮进上下文的那段文本（`bootMaxChars` 上限内） |
 | 读取别家报告 | 只读鲫鱼的 `~/.dsh/fish-jiyu/last-report.json` 取压缩线，不写它 |
 

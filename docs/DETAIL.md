@@ -1,6 +1,6 @@
 # 肥鱼记忆体（精简版）
 
-给「大肥鱼」人格的紧凑长期记忆：会话启动只注入一小段（默认 ≤ 1400 字符），细节按需检索，写回走工具。
+给「大肥鱼」人格的紧凑长期记忆：会话启动只注入一小段（默认 ≤ 1400 字符），细节按需检索，写回走工具；另有一个可选的自动区间写页。
 
 ## 为什么
 
@@ -16,22 +16,48 @@
 
 ## 工具
 
-**写页必须带来源**：`mem_page` 的 `source` 必填，要有 seq（如 `seq 12030-12145`）；确实没有 seq 的写 `无 seq：原因`。空着会被拒——没有来源的页，等于指不回原文的结论。
+**写页必须带坐标**：`mem_page` 的 `source` 必填，只认 `seq 123-456`、`file path:line`、`tool name @ time`、`journal YYYY-MM-DD`；不再接受「无 seq」或自由文本。事实页不接受 `inferred`，推断只能写 `projects/` 判断节或 `journal/` 日记。
+
+`seq` 来源会到当前会话日志核对：区间里必须真有事件；可选的 `quote`（≤300 字）还要真出现在该区间原文里。没有会话 id、日志读不到、区间过大时只记 `warning`，不阻塞写页。
 
 | 工具 | 作用 |
 | --- | --- |
 | `mem_recall` | 按关键词检索记忆库，只返回命中的页与行（有上限） |
 | `mem_log` | 往 `log.md` 追加一条带日期的记录 |
-| `mem_page` | 往某个页面末尾追加补充（自动建页） |
-| `mem_status` | 看 boot 字符数、页面数、索引条数、最近一条 |
+| `mem_page` | 往某个页面末尾追加补充（自动建页）；`source` 必须是 seq/file/tool/journal 坐标 |
+| `mem_status` | 看 boot 字符数、页面数、记录数、索引条数、最近一条 |
+| `mem_records` | 只读：按页/状态查看结构化记录 |
+| `mem_lifecycle` | 改记录状态：`supersede` / `archive` / `expire`（只改 sidecar，不改正文） |
+| `mem_audit` | 只读：检查记录层与页面的 missing/orphan/duplicate/invalid，以及 expiredActive/dangling 生命周期问题 |
+| `mem_conflicts` | 只读：找内容高度重叠的节（重复/冲突候选），不判语义矛盾 |
 | `rule_add` | 往家规注入区追加一条规矩（`short` 短语进注入区，`raw` 原话进修正记录表），超预算返回 `over_budget` |
 | `rule_status` | 看家规注入区占了多少字符、还剩多少、是否被截断 |
+
+召回按节剔除：`archived` / `superseded` / `expired` / `validTo` 到期的节不参与 BM25 和挑选，同页其他有效节照常召回。
+
+**作用域（P3）**：记录带 `scope`（默认 `user:default`），写页可用 `scope` 指定；召回默认只看当前 `config.scope`，`mem_recall`/`mem_conflicts` 传 `scope: 'all'` 可跨作用域。只做记录级过滤，不做目录隔离或权限。
+
+**存储适配（P4）**：页面读写走 `lib/storage.js` 的 Markdown 适配器，`Store` 可注入其它适配器；SQLite 只留 `createStorage` 入口，尚未实现。
+
+## 自动区间记忆（可选）
+
+`autoInterval: true` 时，每次收到宿主 `compaction/summary`，插件会：
+
+1. 按 `shadowedSeqs` 从会话日志读原文（主人原话优先，其次助手正文，最后工具结果）；
+2. 调一次 `ctx.llm.stream`，要求输出带 seq 的 JSON；
+3. 校验 seq 存在、摘句真在原文里，越界条目丢掉；
+4. 用 `Store.writeSystemPage` 写 `journal/intervals/YYYY-MM-DD.md`，记录 `actor: system`、来源 `seq a-b`；
+5. 模型失败写 stub；同一区间已写过就跳过。
+
+它只写区间页，不碰人工页、家规、结构文件，也不注入上下文。交接单机制与此无关，仍冻结。
 
 ## 配置（`cordis.patch.yml`）
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
 | `memoryRoot` | 空（解析成 `$DSH_HOME/memory`，通常是 `~/.dsh/memory`） | 记忆库目录；与旧插件共用同一套 markdown 即可 |
+| `scope` | `user:default` | 当前记忆作用域；写页不填落这里，召回默认只看这里；`all` 只在工具参数里用 |
+| `storage` | `markdown` | 页面存储适配器；当前只实现 markdown，其它值会报错 |
 | `bootMaxChars` | 1400 | boot 块上限 |
 | `recallMaxChars` | 1600 | 单次检索返回上限 |
 | `maxRecallResults` | 6 | 最多返回几个页面 |
@@ -49,6 +75,12 @@
 | `diaryHours` | 24 | 多久没写就提醒一次 |
 | `tidyHours` | 24 | 多久没整理就提醒一次 |
 | `autoConsolidate` | true | 到期自动生成 A/B/C 草案；false 退回模型手动调 `mem_consolidate` |
+| `autoInterval` | false | 压缩后插件主动调模型写区间页；打开后每次压缩多一次模型调用 |
+| `autoIntervalPage` | `journal/intervals` | 区间页目录，按天一个文件 |
+| `autoIntervalMaxChars` | 20000 | 喂给模型的原文上限 |
+| `autoIntervalMaxOutputTokens` | 1200 | 模型输出上限 |
+| `autoIntervalTimeoutMs` | 60000 | 单次模型调用超时 |
+| `autoIntervalProvider` / `autoIntervalModel` | 空 | 空则用当前会话路由；两个都填才生效 |
 | `moodTtlHours` | 8 | 心情行的有效期 |
 | `oldPage` | true | 旧页轮转指针的开关 |
 | `oldPageDays` | 7 | 多少天没被碰过才算「旧页」 |
@@ -77,7 +109,8 @@
 
 - 检索是关键词子串匹配（中文不分词），多词用空格分隔更准。
 - 追加写入不做冲突检测，别同时开两个会写记忆的会话。
-- 上下文压缩（`/compact`、工具结果修剪）本版未包含，是下一步。
+- 压缩本身仍由压缩插件（鲫鱼 / basic / vcc 等）负责；本版只消费 `compaction/summary`，可选地写区间页。
+- `autoInterval` 打开后，被压区间的原文会发给当前 provider/model；介意隐私就保持关闭。
 ## 约束存活核对（0.3.3）
 
 压缩之后核对「必须活着」那一页和被打捞历史里的硬约束还在不在。挂在宿主的 `compaction/summary` 事件上，不认具体压缩引擎；丢了就写 `.fish-memory/compaction-loss.json` 并在下一轮 boot 里带一行 ⚠ 提醒，同时记一条 log。

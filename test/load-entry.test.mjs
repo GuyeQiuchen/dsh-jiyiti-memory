@@ -21,8 +21,10 @@ test('缺模块时：写 load-error.txt 并抛出', async () => {
   const before = process.env.DSH_HOME
   process.env.DSH_HOME = home
   try {
-    // Node 26 起动态 import 的绝对路径参数必须是 file:// URL。
-    await assert.rejects(() => import(pathToFileURL(path.join(copy, 'index.js')).href), /ERR_MODULE_NOT_FOUND|Cannot find module/)
+    await assert.rejects(
+      () => import(pathToFileURL(path.join(copy, 'index.js')).href),
+      /ERR_MODULE_NOT_FOUND|Cannot find module/,
+    )
     const file = path.join(home, 'fish-memory', 'load-error.txt')
     assert.ok(existsSync(file), 'load-error.txt 没写出来')
     assert.match(readFileSync(file, 'utf8'), /survival\.js/)

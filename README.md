@@ -1,16 +1,8 @@
-# 肥鱼记忆体（精简版）
+# dsh-jiyiti-memory
+
+> English: Compact long-term memory for DeepSeek Harness. One small boot block, separately budgeted house rules and recent growth, and on-demand recall tools; memory pages stay on disk and are never injected wholesale.
 
 给 DeepSeek Harness 的一条会记事的鱼：新开一个对话，它不用从零认识你。
-
-## 安装
-
-```sh
-# 从 npm 安装
-dsh plugin --profile web add dsh-jiyiti-memory
-
-# 或直接从 GitHub 仓库安装
-dsh plugin --profile web add github:GuyeQiuchen/dsh-jiyiti-memory
-```
 
 ## 它解决什么
 
@@ -41,6 +33,16 @@ dsh plugin --profile web add github:GuyeQiuchen/dsh-jiyiti-memory
 家规有自己的一份字数预算，不会跟人格抢位置。装的人自己长自己的内容，这个包本身是空的。
 
 ## 怎么装
+
+### npm（推荐）
+
+```sh
+dsh plugin --profile web add dsh-jiyiti-memory
+```
+
+npm 上的版本是 `1.1.3`，对应本地源码里的 `1.1.3.next`。装完重启 DSH。
+
+### 本地 tgz / 源码
 
 ```sh
 # Windows
@@ -79,6 +81,7 @@ dsh plugin --profile web add github:GuyeQiuchen/dsh-jiyiti-memory
 - 你说一句规矩，它自己记下，不用重开对话；家规注入区和修正记录表由 `rule_add` 一起写
 - 需要旧事时按关键词翻页，不把整库都塞进上下文
 - 压缩之后核对约束有没有被压丢，丢了在下一轮开头报警
+- 记录层是记忆根下的 `.memory/records.jsonl`；记忆根为 `~/.memory` 时实际在 `~/.memory/.memory/records.jsonl`
 - 整理有草案时，boot 里会多一行「草案 N 份待处理」，用 `mem_drafts` 取；引擎只摆材料（变更表 / 同题簇 / 冲突），写回仍由 AI 或你决定
 
 ## 它做不到什么
@@ -100,6 +103,8 @@ dsh plugin --profile web add github:GuyeQiuchen/dsh-jiyiti-memory
 
 ## 变更
 
+- **1.1.3.next（2026-11-30）**：修区间页自动写页的模型路由——压缩事件里的 `provider/model` 是压缩引擎（`dsh-fish-jiyu/jiyu-v1`），不是聊天模型；现在优先用 `session.requestHeader()` 的当前会话路由，只有没有路由时才退到事件，并排除压缩引擎。另把 `finish.reason` 对象规范成 `kind` 字符串，诊断里不再出现 `[object Object]`。细节见 `docs/CHANGES-1.1.3.next.md`。
+- **1.1.2.next（2026-11-30）**：修区间页自动写页——输出预算 1200→2400，prompt 收紧；首次 JSON 坏/无可用条目时短输入重试一次；`finish=length` 明确写「截断」；失败原始输出落 `.memory/auto-interval-last.json`；旧 stub 同区间原地替换，进程首次压缩时还会扫一次历史 stub；另统一记录文件路径文档，并修 Node 26 下 load-entry 测试的 file URL。细节见 `docs/CHANGES-1.1.2.next.md`。
 - **1.1.1.next（2026-11-29）**：自动区间记忆（可选）。压缩完成后插件主动调一次模型，把这段写成 `journal/intervals/` 下的区间页；条目必须带真实 seq，模型失败写 stub，同一区间不重复；新增 `mem_migrate` 补 `legacy` 记录（默认 dry-run），并在加载时自动补 `missing`。默认打开，`autoInterval: false` 可关；不碰交接单、不改鲫鱼。细节见 `docs/CHANGES-1.1.1.next.md`。
 - **1.1.0.next（2026-11-29）**：记忆内核验收版。seq 来源做存在性 + 摘句核对；记录层加 lifecycle 审计、`mem_conflicts` 重叠候选；P3 记录级 `scope`、P4 `lib/storage.js` 页面存储适配；旧 0.8.x 状态行清理。细节见 `docs/CHANGES-1.1.0.next.md`。
 - **0.7.10（2026-11-29）**：召回按节剔除失效内容。`searchHits` 在排序前去掉 archived/superseded/expired/validTo 到期的节，同页有效节不再被连坐；BM25 不变。细节见 `docs/CHANGES-0.7.10.md`。

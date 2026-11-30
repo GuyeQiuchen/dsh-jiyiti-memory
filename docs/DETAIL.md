@@ -30,9 +30,11 @@
 | `mem_lifecycle` | 改记录状态：`supersede` / `archive` / `expire`（只改 sidecar，不改正文） |
 | `mem_audit` | 只读：检查记录层与页面的 missing/orphan/duplicate/invalid，以及 expiredActive/dangling 生命周期问题 |
 | `mem_migrate` | 修复记录层：给页里有节但没记录的节补 `legacy` 记录，清掉非内容页旧记录；默认 `dryRun: true`，显式 `false` 才落盘 |
+| `mem_conflicts` | 只读：找内容高度重叠的节（重复/冲突候选），不判语义矛盾 |
 
 加载时还会自动做一次同样的修复：`apply()` 在 `ensureHome()` 后调用 `autoMigrate()`；只有 `mem_audit` 报 `missing > 0` 才补，干净库不写 sidecar。结果落 `.fish-memory/auto-migrate.json`。 `mem_status` 会带最近一次 `autoMigrate` 结果（没跑过是 `null`）。
-| `mem_conflicts` | 只读：找内容高度重叠的节（重复/冲突候选），不判语义矛盾 |
+
+**记录文件路径**：实际位置是**记忆根下的 `.memory/records.jsonl`**，不是用户主目录下的 `.memory/records.jsonl`。记忆根为 `~/.memory` 时，完整路径是 `~/.memory/.memory/records.jsonl`；备份、迁移、排查看文件都按这个口径。代码见 `lib/records.js` 的 `recordsPath()`，本次只统一文档，不改已有库路径。
 | `rule_add` | 往家规注入区追加一条规矩（`short` 短语进注入区，`raw` 原话进修正记录表），超预算返回 `over_budget` |
 | `rule_status` | 看家规注入区占了多少字符、还剩多少、是否被截断 |
 
@@ -47,10 +49,10 @@
 `autoInterval: true` 时，每次收到宿主 `compaction/summary`，插件会：
 
 1. 按 `shadowedSeqs` 从会话日志读原文（主人原话优先，其次助手正文，最后工具结果）；
-2. 调一次 `ctx.llm.stream`，要求输出带 seq 的 JSON；
+2. 调一次 `ctx.llm.stream`，要求输出带 seq 的 JSON；输出预算默认 2400，首次 JSON 坏/没有可用条目时用更短输入重试一次；
 3. 校验 seq 存在、摘句真在原文里，越界条目丢掉；
 4. 用 `Store.writeSystemPage` 写 `journal/intervals/YYYY-MM-DD.md`，记录 `actor: system`、来源 `seq a-b`；
-5. 模型失败写 stub；同一区间已写过就跳过。
+5. 模型失败写 stub；同一区间已写过就跳过，旧 stub 会用模型结果替换，不重复留节；进程第一次压缩事件时先扫一次历史 stub。失败原始输出留在 `.memory/auto-interval-last.json`，下一次能看见是截断、空回复还是格式坏。
 
 它只写区间页，不碰人工页、家规、结构文件，也不注入上下文。交接单机制与此无关，仍冻结。
 
@@ -81,9 +83,9 @@
 | `autoInterval` | true | 压缩后插件主动调模型写区间页；关掉后不再多一次模型调用 |
 | `autoIntervalPage` | `journal/intervals` | 区间页目录，按天一个文件 |
 | `autoIntervalMaxChars` | 20000 | 喂给模型的原文上限 |
-| `autoIntervalMaxOutputTokens` | 1200 | 模型输出上限 |
+| `autoIntervalMaxOutputTokens` | 2400 | 模型输出上限；太小会把 JSON 截断 |
 | `autoIntervalTimeoutMs` | 60000 | 单次模型调用超时 |
-| `autoIntervalProvider` / `autoIntervalModel` | 空 | 空则用当前会话路由；两个都填才生效 |
+| `autoIntervalProvider` / `autoIntervalModel` | 空 | 空则用 `session.requestHeader()` 的当前会话路由；两个都填才生效。压缩事件里的 `provider/model` 是压缩引擎标识，不是聊天模型，不能拿来调模型 |
 | `moodTtlHours` | 8 | 心情行的有效期 |
 | `oldPage` | true | 旧页轮转指针的开关 |
 | `oldPageDays` | 7 | 多少天没被碰过才算「旧页」 |

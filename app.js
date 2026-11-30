@@ -42,7 +42,7 @@ import { lossPath, mustKeepLines, looksLikeConstraint, termsOf, survivalCheck, l
 import { bumpMetric, metricsLine } from './lib/metrics.js'
 // —— 压缩线模块（可删）：删掉这一行、lib/compact.js、boot 里那一段即可
 import { compactionLine } from './lib/compact.js'
-import { runAutoInterval } from './lib/auto-interval.js'
+import { runAutoInterval, repairIntervalStubs } from './lib/auto-interval.js'
 import { autoMigrate, readAutoMigrate } from './lib/auto-migrate.js'
 import { readSeqRange } from './lib/seqread.js'
 // —— 旧页提醒模块（可删）：删掉这一行、lib/oldpage.js、boot 里那一段即可
@@ -62,7 +62,7 @@ const DEFAULTS = {
   autoInterval: true,
   autoIntervalPage: 'journal/intervals',
   autoIntervalMaxChars: 20000,
-  autoIntervalMaxOutputTokens: 1200,
+  autoIntervalMaxOutputTokens: 2400,
   autoIntervalTimeoutMs: 60000,
   autoIntervalProvider: '',
   autoIntervalModel: '',
@@ -582,6 +582,8 @@ export function apply(ctx, config = {}) {
   const store = new Store(resolveRoot(config), settings)
   // 插件卸载时打断还在跑的模型调用；不打断也不会写坏页，只是白花一次。
   const autoIntervalAbort = new AbortController()
+  // 旧 stub 只修一次：第一次压缩事件时先扫已落 stub 的区间，再处理当前区间。
+  let stubRepairStarted = false
   ctx.effect(() => () => autoIntervalAbort.abort())
   // 旧库/搬来的库可能只有页、没有记录：加载时补一次 legacy 记录，
   // 不然 mem_audit 会一直报 missing，而模型只能看不能修。
@@ -762,7 +764,7 @@ export function apply(ctx, config = {}) {
             } catch {
               llm = undefined
             }
-            runAutoInterval({
+            const runCurrent = () => runAutoInterval({
               store,
               llm,
               session,
@@ -772,6 +774,21 @@ export function apply(ctx, config = {}) {
             }).catch((error) => {
               console.warn(`[dsh-jiyiti-memory] auto interval failed: ${String(error?.message ?? error)}`)
             })
+            if (stubRepairStarted) {
+              runCurrent()
+            } else {
+              stubRepairStarted = true
+              // 当前区间先写，历史 stub 在后台补；不拿旧账拖住这次压缩。
+              runCurrent().then(() => repairIntervalStubs({
+                store,
+                llm,
+                session,
+                config: settings,
+                signal: autoIntervalAbort.signal,
+              })).catch((error) => {
+                console.warn(`[dsh-jiyiti-memory] interval stub repair failed: ${String(error?.message ?? error)}`)
+              })
+            }
           }
         } catch (error) {
           console.warn(`[dsh-jiyiti-memory] survival check failed: ${String(error?.message ?? error)}`)

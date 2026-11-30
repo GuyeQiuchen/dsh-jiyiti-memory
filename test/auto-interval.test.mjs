@@ -9,9 +9,11 @@ import path from 'node:path'
 import { Store } from '../index.js'
 import { today } from '../lib/day.js'
 import {
+  AUTO_INTERVAL_DEFAULTS,
   buildIntervalInput,
   normalizeIntervalOutput,
   parseIntervalOutput,
+  repairIntervalStubs,
   runAutoInterval,
 } from '../lib/auto-interval.js'
 
@@ -160,4 +162,138 @@ test('解析只认真实 JSON；越界 seq 和假摘句被丢掉', () => {
   const normalized = normalizeIntervalOutput(parsed, input)
   assert.ok(normalized)
   assert.deepEqual(normalized.facts.map((item) => item.text), ['真摘句'])
+})
+
+test('第一次输出不是 JSON 时自动重试一次，第二次成功写正文', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    const calls = { count: 0 }
+    const llm = {
+      stream: async function* () {
+        calls.count += 1
+        yield {
+          type: 'text-delta',
+          text: calls.count === 1 ? '我先说明一下，这次区间……' : JSON.stringify(output),
+        }
+        yield { type: 'finish', reason: 'stop' }
+      },
+    }
+    const out = await runAutoInterval({ store, llm, session, event, config })
+    assert.equal(out.mode, 'model')
+    assert.equal(out.attempts, 2)
+    assert.equal(calls.count, 2)
+    assert.match(store.read(`journal/intervals/${today()}.md`), /117 项测试通过/)
+  } finally {
+    cleanup()
+  }
+})
+
+test('旧 stub 会被同区间的模型结果替换，不重复留节', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    const source = 'seq 1-4'
+    store.writeSystemPage(`journal/intervals/${today()}.md`,
+      '> 自动整理未完成：模型输出不是 JSON\n> 区间：seq 1-4；原文可用 mem_seq 按 seq 取回。\n- 这一段还没有结构化摘要，先保留坐标，避免整段空白。',
+      source)
+    const out = await runAutoInterval({ store, llm: fakeLlm(output), session, event, config })
+    assert.equal(out.mode, 'model')
+    assert.equal(out.replaced, 'stub')
+    const text = store.read(`journal/intervals/${today()}.md`)
+    assert.equal((text.match(/## \[/g) ?? []).length, 1)
+    assert.doesNotMatch(text, /自动整理未完成/)
+    assert.match(text, /117 项测试通过/)
+  } finally {
+    cleanup()
+  }
+})
+
+test('输出被截断时 stub 写清原因，不假装是格式问题', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    const llm = {
+      stream: async function* () {
+        yield { type: 'text-delta', text: '{"summary":"写到一半' }
+        yield { type: 'finish', reason: 'length' }
+      },
+    }
+    const out = await runAutoInterval({ store, llm, session, event, config })
+    assert.equal(out.mode, 'stub')
+    assert.match(out.reason, /截断/)
+    assert.match(store.read(`journal/intervals/${today()}.md`), /截断/)
+  } finally {
+    cleanup()
+  }
+})
+
+test('尾逗号/前后说明也能解析；默认输出预算够用', () => {
+  assert.equal(parseIntervalOutput('说明\n{"summary":"x",}\n结束').summary, 'x')
+  assert.ok(AUTO_INTERVAL_DEFAULTS.maxOutputTokens >= 2400)
+})
+
+test('repairIntervalStubs 会找到旧 stub 并用历史压缩事件替换', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    store.writeSystemPage(`journal/intervals/${today()}.md`,
+      '> 自动整理未完成：模型输出不是 JSON\n> 区间：seq 1-4；原文可用 mem_seq 按 seq 取回。',
+      'seq 1-4')
+    const history = { ...event, type: 'compaction/summary' }
+    const repairSession = {
+      ...session,
+      seq: 6,
+      eventAt: (seq) => (seq === 5 ? history : events.get(seq)),
+    }
+    const out = await repairIntervalStubs({ store, llm: fakeLlm(output), session: repairSession, config })
+    assert.equal(out.status, 'ok')
+    assert.equal(out.attempted, 1)
+    assert.equal(out.repaired, 1)
+    assert.doesNotMatch(store.read(`journal/intervals/${today()}.md`), /自动整理未完成/)
+    assert.match(store.read(`journal/intervals/${today()}.md`), /117 项测试通过/)
+  } finally {
+    cleanup()
+  }
+})
+
+test('压缩事件的 provider/model 是引擎，不是聊天模型：仍用会话路由', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    const seen = []
+    const llm = {
+      stream: async function* (options) {
+        seen.push(options)
+        yield { type: 'text-delta', text: JSON.stringify(output) }
+        yield { type: 'finish', reason: { type: 'stop' } }
+      },
+    }
+    const engineEvent = {
+      data: {
+        ...event.data,
+        provider: 'dsh-fish-jiyu',
+        model: 'jiyu-v1',
+      },
+    }
+    const out = await runAutoInterval({ store, llm, session, event: engineEvent, config })
+    assert.equal(out.mode, 'model')
+    assert.equal(seen[0].provider, 'test-provider')
+    assert.equal(seen[0].model, 'test-model')
+  } finally {
+    cleanup()
+  }
+})
+
+test('finish.reason 是对象时，诊断里不出现 [object Object]', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    const llm = {
+      stream: async function* () {
+        yield { type: 'text-delta', text: '{"summary":"写到一半' }
+        yield { type: 'finish', reason: { type: 'length' } }
+      },
+    }
+    const out = await runAutoInterval({ store, llm, session, event, config })
+    assert.equal(out.mode, 'stub')
+    assert.match(out.reason, /截断/)
+    assert.doesNotMatch(out.reason, /object Object/)
+  } finally {
+    cleanup()
+  }
 })

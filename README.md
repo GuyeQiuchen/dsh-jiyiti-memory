@@ -2,6 +2,16 @@
 
 给 DeepSeek Harness 的一条会记事的鱼：新开一个对话，它不用从零认识你。
 
+## 安装
+
+```sh
+# 从 npm 安装
+dsh plugin --profile web add dsh-jiyiti-memory
+
+# 或直接从 GitHub 仓库安装
+dsh plugin --profile web add github:GuyeQiuchen/dsh-jiyiti-memory
+```
+
 ## 它解决什么
 
 新开一个对话，AI 就失忆了。不是它笨，是它每次只记得眼前这一小段。

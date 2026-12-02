@@ -40,7 +40,7 @@
 dsh plugin --profile web add dsh-jiyiti-memory
 ```
 
-npm 上的版本是 `1.1.3`，对应本地源码里的 `1.1.3.next`。装完重启 DSH。
+npm 上的版本是 `1.1.4`，对应本地源码。装完重启 DSH。
 
 ### 本地 tgz / 源码
 
@@ -103,6 +103,7 @@ npm 上的版本是 `1.1.3`，对应本地源码里的 `1.1.3.next`。装完重�
 
 ## 变更
 
+- **1.1.4（2026-12-02）**：区间页从只看尾部改为整段 10 段覆盖，前中后各留代表；漏段逐段补漏，页尾写「覆盖 X/Y 段；未覆盖 seq …」，去掉「输入过长」免责；区间输入按 user/assistant/tool 配额并在时间上均匀取样。测试 141 项通过。细节见 `docs/CHANGES-1.1.4.md`。
 - **1.1.3.next（2026-11-30）**：修区间页自动写页的模型路由——压缩事件里的 `provider/model` 是压缩引擎（`dsh-fish-jiyu/jiyu-v1`），不是聊天模型；现在优先用 `session.requestHeader()` 的当前会话路由，只有没有路由时才退到事件，并排除压缩引擎。另把 `finish.reason` 对象规范成 `kind` 字符串，诊断里不再出现 `[object Object]`。细节见 `docs/CHANGES-1.1.3.next.md`。
 - **1.1.2.next（2026-11-30）**：修区间页自动写页——输出预算 1200→2400，prompt 收紧；首次 JSON 坏/无可用条目时短输入重试一次；`finish=length` 明确写「截断」；失败原始输出落 `.memory/auto-interval-last.json`；旧 stub 同区间原地替换，进程首次压缩时还会扫一次历史 stub；另统一记录文件路径文档，并修 Node 26 下 load-entry 测试的 file URL。细节见 `docs/CHANGES-1.1.2.next.md`。
 - **1.1.1.next（2026-11-29）**：自动区间记忆（可选）。压缩完成后插件主动调一次模型，把这段写成 `journal/intervals/` 下的区间页；条目必须带真实 seq，模型失败写 stub，同一区间不重复；新增 `mem_migrate` 补 `legacy` 记录（默认 dry-run），并在加载时自动补 `missing`。默认打开，`autoInterval: false` 可关；不碰交接单、不改鲫鱼。细节见 `docs/CHANGES-1.1.1.next.md`。

@@ -10,11 +10,19 @@ import { Store } from '../index.js'
 import { today } from '../lib/day.js'
 import {
   AUTO_INTERVAL_DEFAULTS,
+  buildCoverageSections,
   buildIntervalInput,
+  buildPrompt,
+  coverageSections,
+  mergeIntervalOutputs,
+  missingCoverageSections,
+  missingTailSections,
   normalizeIntervalOutput,
   parseIntervalOutput,
   repairIntervalStubs,
+  renderIntervalBody,
   runAutoInterval,
+  tailCoverageSections,
 } from '../lib/auto-interval.js'
 
 const fresh = () => {
@@ -64,6 +72,16 @@ const output = {
 const fakeLlm = (payload, calls = { count: 0 }) => ({
   stream: async function* () {
     calls.count += 1
+    yield { type: 'text-delta', text: typeof payload === 'string' ? payload : JSON.stringify(payload) }
+    yield { type: 'finish', reason: 'stop' }
+  },
+})
+
+const fakeLlmSequence = (payloads, calls = { count: 0, prompts: [] }) => ({
+  stream: async function* (request) {
+    calls.count += 1
+    calls.prompts.push(String(request?.messages?.[0]?.content?.[0]?.text ?? ''))
+    const payload = payloads[Math.min(calls.count - 1, payloads.length - 1)]
     yield { type: 'text-delta', text: typeof payload === 'string' ? payload : JSON.stringify(payload) }
     yield { type: 'finish', reason: 'stop' }
   },
@@ -293,6 +311,175 @@ test('finish.reason 是对象时，诊断里不出现 [object Object]', async ()
     assert.equal(out.mode, 'stub')
     assert.match(out.reason, /截断/)
     assert.doesNotMatch(out.reason, /object Object/)
+  } finally {
+    cleanup()
+  }
+})
+
+test('区间输入按类型配额跨时间取样，不把预算全给前段用户消息', () => {
+  const many = new Map()
+  for (let seq = 1; seq <= 40; seq += 1) {
+    const text = `第 ${seq} 条：${'长内容'.repeat(65)}`
+    if (seq % 2 === 1) many.set(seq, { type: 'user/message', data: { content: [{ type: 'text', text }] } })
+    else many.set(seq, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } })
+  }
+  const input = buildIntervalInput({ eventAt: (seq) => many.get(seq) }, [...many.keys()], { maxChars: 3000, perEventChars: 300 })
+  assert.match(input.text, /\[seq 1\]/)
+  assert.match(input.text, /\[seq 39\]/)
+  assert.match(input.text, /\[seq 40\]/)
+  assert.ok(input.truncated)
+})
+
+
+test('区间 prompt 会单独强调末尾，避免只总结前段', () => {
+  const prompt = buildPrompt({
+    summary: '背景',
+    input: {
+      text: '[seq 1] user: 前段\n\n[seq 9] assistant: 末尾结论',
+      items: [
+        { seq: 1, kind: 'user', text: '前段' },
+        { seq: 9, kind: 'assistant', text: '末尾结论' },
+      ],
+    },
+    seqFrom: 1,
+    seqTo: 9,
+  })
+  assert.match(prompt, /区间末尾（优先覆盖）/) 
+  assert.match(prompt, /seq 9.*末尾结论/)
+  assert.match(prompt, /先写区间末尾/)
+})
+
+test('尾部覆盖按用户消息切段，只取末尾优先段', () => {
+  const items = [
+    { seq: 1, kind: 'user', text: '看看这个目录' },
+    { seq: 2, kind: 'assistant', text: '目录里有 A' },
+    { seq: 3, kind: 'user', text: '你是从什么时候开始记的' },
+    { seq: 4, kind: 'assistant', text: '从十一月开始' },
+    { seq: 5, kind: 'user', text: '改一下这个' },
+    { seq: 6, kind: 'assistant', text: '收到' },
+  ]
+  const sections = buildCoverageSections(items)
+  assert.deepEqual(sections.map((section) => [section.fromSeq, section.toSeq]), [[1, 2], [3, 4], [5, 6]])
+  const tail = tailCoverageSections(items, 2)
+  assert.deepEqual(tail.map((section) => [section.fromSeq, section.toSeq]), [[3, 4], [5, 6]])
+
+  const first = { facts: [{ seq: 4, text: '从十一月开始' }], decisions: [], open: [] }
+  assert.deepEqual(missingTailSections(first, tail).map((section) => section.fromSeq), [5])
+  const merged = mergeIntervalOutputs(first, { facts: [{ seq: 6, text: '收到' }], decisions: [], open: [] })
+  assert.equal(missingTailSections(merged, tail).length, 0)
+  assert.deepEqual(merged.facts.map((item) => item.seq), [6, 4])
+})
+
+test('整段覆盖从实质段里前中后取样，不只看尾部', () => {
+  const items = []
+  for (let i = 1; i <= 20; i += 2) {
+    items.push({ seq: i, kind: 'user', text: `第${i}段要处理的事情` })
+    items.push({ seq: i + 1, kind: 'assistant', text: `第${i}段做完了` })
+  }
+  items.push({ seq: 99, kind: 'user', text: 'Another wake. Need do one small thing.' })
+  const picked = coverageSections(items, 6)
+  assert.ok(picked.length >= 4)
+  assert.ok(picked.some((section) => section.fromSeq <= 3))
+  assert.ok(picked.some((section) => section.fromSeq >= 15))
+  assert.ok(!picked.some((section) => section.fromSeq === 99))
+  assert.deepEqual(picked.map((section) => section.fromSeq), [...picked.map((section) => section.fromSeq)].sort((a, b) => a - b))
+  const missing = missingCoverageSections({ facts: [{ seq: 1, text: '前段' }], decisions: [], open: [] }, picked)
+  assert.ok(missing.length > 0)
+  assert.ok(!missing.some((section) => section.fromSeq <= 3))
+})
+
+test('区间页写整段覆盖，不用“输入过长”免责', () => {
+  const body = renderIntervalBody({
+    title: '',
+    summary: '',
+    facts: [{ text: '前段事实', seq: 1 }],
+    decisions: [],
+    open: [],
+  }, {
+    seqFrom: 1,
+    seqTo: 9,
+    truncated: true,
+    coverage: { total: 2, missing: [{ fromSeq: 3, toSeq: 4 }] },
+  })
+  assert.match(body, /覆盖：1\/2 段；未覆盖：seq 3-4/)
+  assert.doesNotMatch(body, /输入过长/)
+})
+
+test('第一遍漏掉整段里的前段时，补漏一次并写清覆盖结果', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    const local = new Map([
+      [1, { type: 'user/message', data: { content: [{ type: 'text', text: '看看 dsh 目录' }] } }],
+      [2, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'dsh.so 没收录' }] } } }],
+      [3, { type: 'user/message', data: { content: [{ type: 'text', text: '你是从什么时候开始记的' }] } }],
+      [4, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '从十一月开始' }] } } }],
+    ])
+    const localSession = {
+      id: 'session-tail-coverage',
+      requestHeader: () => ({ config: { provider: 'test-provider', model: 'test-model' } }),
+      eventAt: (seq) => local.get(seq),
+    }
+    const localEvent = { data: { summary: '尾部覆盖测试', shadowedSeqs: [1, 2, 3, 4] } }
+    const first = {
+      title: '尾部',
+      summary: '只写了后段',
+      facts: [{ text: '从十一月开始', seq: 4 }],
+      decisions: [],
+      open: [],
+    }
+    const second = {
+      title: '补漏',
+      summary: '补 dsh',
+      facts: [{ text: 'dsh.so 没收录', seq: 2 }],
+      decisions: [],
+      open: [],
+    }
+    const calls = { count: 0, prompts: [] }
+    const out = await runAutoInterval({ store, llm: fakeLlmSequence([first, second], calls), session: localSession, event: localEvent, config })
+    assert.equal(out.mode, 'model')
+    assert.equal(out.attempts, 2)
+    assert.deepEqual(out.coverage, { total: 2, covered: 2, missing: [] })
+    assert.equal(calls.count, 2)
+    assert.match(calls.prompts[1], /覆盖补漏/)
+    assert.match(calls.prompts[1], /seq 1-2/)
+    const text = store.read(`journal/intervals/${today()}.md`)
+    assert.match(text, /dsh\.so 没收录/)
+    assert.match(text, /从十一月开始/)
+    assert.match(text, /覆盖：2\/2 段/)
+  } finally {
+    cleanup()
+  }
+})
+
+test('补漏失败时保留第一遍结果，并标出未覆盖段', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    const local = new Map([
+      [1, { type: 'user/message', data: { content: [{ type: 'text', text: '看看 dsh 目录' }] } }],
+      [2, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'dsh.so 没收录' }] } } }],
+      [3, { type: 'user/message', data: { content: [{ type: 'text', text: '你是从什么时候开始记的' }] } }],
+      [4, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '从十一月开始' }] } } }],
+    ])
+    const localSession = {
+      id: 'session-tail-coverage-fail',
+      requestHeader: () => ({ config: { provider: 'test-provider', model: 'test-model' } }),
+      eventAt: (seq) => local.get(seq),
+    }
+    const localEvent = { data: { summary: '尾部覆盖失败测试', shadowedSeqs: [1, 2, 3, 4] } }
+    const first = {
+      title: '尾部',
+      summary: '只写了后段',
+      facts: [{ text: '从十一月开始', seq: 4 }],
+      decisions: [],
+      open: [],
+    }
+    const out = await runAutoInterval({ store, llm: fakeLlmSequence([first, '不是 JSON']), session: localSession, event: localEvent, config })
+    assert.equal(out.mode, 'model')
+    assert.equal(out.attempts, 2)
+    assert.equal(out.coverage.covered, 1)
+    const text = store.read(`journal/intervals/${today()}.md`)
+    assert.match(text, /从十一月开始/)
+    assert.match(text, /覆盖：1\/2 段；未覆盖：seq 1-2/)
   } finally {
     cleanup()
   }

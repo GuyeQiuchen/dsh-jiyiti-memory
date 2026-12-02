@@ -63,7 +63,7 @@ SQLite 只是索引，Markdown 是原文源。删掉 DB 后可用 `raw_rebuild` 
 
 | 工具 | 作用 |
 | --- | --- |
-| `mem_recall` | 唯一检索入口：知识页 BM25 + 原话节 FTS5，返回带 `knowledge / raw` 标签的结果 |
+| `mem_recall` | 唯一检索入口：知识页 BM25 + 原话节 FTS5，默认只查当前会话，返回带 `knowledge / raw` 和会话标签的结果 |
 | `raw_rebuild` | 维护用：从 `journal/raw/**.md` 重建索引 |
 
 原文细节：

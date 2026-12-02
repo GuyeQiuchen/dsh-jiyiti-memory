@@ -9,6 +9,7 @@ import { packPages, renderPage, extractTurns, verifyPage, runRawPages } from '..
 import { openRawIndex, parseRawPage, searchText } from '../lib/raw-index.js'
 import { hybridSearch } from '../lib/hybrid-search.js'
 import { buildTools } from '../lib/tools/register.js'
+import { appendRecord, makeRecord } from '../lib/records.js'
 
 const fresh = () => {
   const root = mkdtempSync(path.join(tmpdir(), 'fm-raw-'))
@@ -183,6 +184,56 @@ test('mem_recall 融合知识页与原话节；raw_rebuild 仍可重建', async 
     const rebuilt = JSON.parse((await rebuild.execute({})).text)
     assert.equal(rebuilt.status, 'ok')
     assert.equal(rebuilt.sections, 1)
+  } finally {
+    cleanup()
+  }
+})
+
+
+test('原话检索默认只查当前会话，sessions=all 才跨会话', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    const main = { id: 'session-main-12345678', snapshotEvents: () => turnEvents(1, '共同词 主会话原话', '主回答') }
+    const branch = { id: 'session-branch-87654321', snapshotEvents: () => turnEvents(1, '共同词 分会话原话', '分支回答') }
+    await runRawPages({ store, session: main, event: { data: { turn: 1 } }, config: { rawPageTargetChars: 1, rawPageMaxTurns: 1 }, mode: 'on' })
+    await runRawPages({ store, session: branch, event: { data: { turn: 1 } }, config: { rawPageTargetChars: 1, rawPageMaxTurns: 1 }, mode: 'on' })
+    store.activeSession = main.id
+    const search = buildTools({ store, settings: {} }).find((tool) => tool.name === 'mem_recall')
+    const current = JSON.parse((await search.execute({ query: '共同词' })).text)
+    assert.equal(current.status, 'ok')
+    assert.match(current.result, /主会话原话/)
+    assert.doesNotMatch(current.result, /分会话原话/)
+    assert.match(current.result, /会话 12345678/)
+
+    const all = JSON.parse((await search.execute({ query: '共同词', sessions: 'all' })).text)
+    assert.match(all.result, /主会话原话/)
+    assert.match(all.result, /分会话原话/)
+    assert.match(all.result, /会话 87654321/)
+  } finally {
+    cleanup()
+  }
+})
+
+
+test('知识页按记录里的会话区分：分会话页默认不混入当前会话', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    const heading = '[2026-12-02] 共同结论'
+    store.storage.write('projects/main.md', `# main\n\n## ${heading}\n共同词 主会话知识\n`)
+    store.storage.write('projects/branch.md', `# branch\n\n## ${heading}\n共同词 分会话知识\n`)
+    appendRecord(store.root, makeRecord({ page: 'projects/main.md', heading, session: 'session-main-12345678' }))
+    appendRecord(store.root, makeRecord({ page: 'projects/branch.md', heading, session: 'session-branch-87654321' }))
+    store.activeSession = 'session-main-12345678'
+    const search = buildTools({ store, settings: {} }).find((tool) => tool.name === 'mem_recall')
+    const current = JSON.parse((await search.execute({ query: '共同词' })).text)
+    assert.match(current.result, /主会话知识/)
+    assert.doesNotMatch(current.result, /分会话知识/)
+    assert.match(current.result, /会话 12345678/)
+
+    const all = JSON.parse((await search.execute({ query: '共同词', sessions: 'all' })).text)
+    assert.match(all.result, /主会话知识/)
+    assert.match(all.result, /分会话知识/)
+    assert.match(all.result, /会话 87654321/)
   } finally {
     cleanup()
   }

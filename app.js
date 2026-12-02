@@ -450,10 +450,11 @@ class Store {
    * @param scope - 作用域；不填用 config.scope，'all' 表示跨作用域
    * @returns `{ terms, hits }`
    */
-  searchHits(query, scope) {
+  searchHits(query, scope, options = {}) {
     // 2026-11-28 P3：检索打分搬进 lib/engine/rank.js，这里只负责「把页读好递过去」。
     // legacy 模式与改造前逐字节等价（同一套分词、同一公式、log.md 同样排最后）。
     const activeScope = normalizeScope(scope, normalizeScope(this.config?.scope, DEFAULT_SCOPE))
+    const wantedSession = typeof options?.session === 'string' ? options.session.replace(/[^A-Za-z0-9_-]/g, '').slice(-8) : ''
     const rels = this.listPages().filter((rel) => rel !== 'MEMORY.md' && rel !== 'index.md')
     // P3：排序前先按「失效 + 作用域」把节剔掉——命中行数、挑出的行、BM25 的长度
     // 都按可见内容算。页里没有记录的节视为 user:default；记录缺 scope 也一样。
@@ -462,6 +463,17 @@ class Store {
       byPage = recordsByPage(this.root)
     } catch {
       byPage = new Map()
+    }
+    // 页级会话归属：一个页里的节可能来自不同会话；只把「有记录且全部属于别的会话」的页排除。
+    // 没有记录的老页仍按共享页处理，避免把整理过的知识页误伤。
+    const pageSessions = new Map()
+    for (const [rel, map] of byPage) {
+      const sessions = new Set()
+      for (const record of map.values()) {
+        const session = String(record?.session ?? '').trim()
+        if (session !== '') sessions.add(session)
+      }
+      if (sessions.size > 0) pageSessions.set(rel, sessions)
     }
     const pages = []
     for (const rel of rels) {
@@ -486,21 +498,35 @@ class Store {
         /* 读不到的页跳过，和以前一样不影响其它页 */
       }
     }
+    const finish = (result) => {
+      const hits = (Array.isArray(result.hits) ? result.hits : [])
+        .filter((hit) => {
+          if (wantedSession === '') return true
+          const known = pageSessions.get(String(hit?.rel ?? ''))
+          if (known === undefined) return true
+          return [...known].some((session) => session.slice(-8) === wantedSession)
+        })
+        .map((hit) => {
+          const known = pageSessions.get(String(hit?.rel ?? ''))
+          return known === undefined ? hit : { ...hit, sessions: [...known] }
+        })
+      return { terms: result.terms, hits }
+    }
     const mode = this.config?.searchMode === 'legacy' ? 'legacy' : 'bm25'
     const run = (m) => this.ranker(query, pages, { mode: m })
     if (mode === 'legacy') {
       const result = run('legacy')
-      return { terms: result.terms, hits: result.hits }
+      return finish(result)
     }
     try {
       const result = run('bm25')
       if (!result || !Array.isArray(result.terms) || !Array.isArray(result.hits)) throw new Error('rank 返回结构不对')
       this.clearEngineFallback('rank')
-      return { terms: result.terms, hits: result.hits }
+      return finish(result)
     } catch (error) {
       this.noteEngineFallback('rank', error)
       const result = run('legacy')
-      return { terms: result.terms, hits: result.hits }
+      return finish(result)
     }
   }
 

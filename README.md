@@ -40,7 +40,7 @@
 dsh plugin --profile web add dsh-jiyiti-memory
 ```
 
-npm 上的版本是 `1.1.5`，对应本地源码。装完重启 DSH。
+npm 上的版本是 `1.1.7`，对应本地源码。装完重启 DSH。
 
 ### 本地 tgz / 源码
 
@@ -78,7 +78,7 @@ rawPageMaxChars: 6000
 rawPageMaxTurns: 20
 ```
 
-`off` 关闭；`shadow` 只计算不落页；`on` 才写（默认）。页面是原文源，SQLite（`node:sqlite` + FTS5）只是可重建索引；检索统一走 `mem_recall`：知识页 BM25 + 原话节 FTS5，RRF 融合后返回带 `knowledge / raw` 标签的结果。详细边界见 [docs/RAW-PAGES.md](docs/RAW-PAGES.md)。
+`off` 关闭；`shadow` 只计算不落页；`on` 才写（默认）。页面是原文源，SQLite（`node:sqlite` + FTS5）只是可重建索引；检索统一走 `mem_recall`：知识页 BM25 + 原话节 FTS5，RRF 融合后返回带 `knowledge / raw` 标签的结果。原话默认只查当前会话；要跨会话看分支/其他窗口，传 `sessions: all`。详细边界见 [docs/RAW-PAGES.md](docs/RAW-PAGES.md) 和 [docs/HYBRID-SEARCH.md](docs/HYBRID-SEARCH.md)。
 
 ## 跟压缩插件怎么配合
 
@@ -116,6 +116,7 @@ rawPageMaxTurns: 20
 
 ## 变更
 
+- **1.1.7（2026-12-02）**：检索按会话区分——原话默认只查当前会话，知识页按记录里的 `session` 过滤，结果带会话标签；`sessions: all` 才跨会话。测试 153 项。细节见 `docs/CHANGES-1.1.7.md`。
 - **1.1.5（2026-12-02）**：新增原话页（默认 on）：只写 user / assistant 正文，按轮分节，4,500/6,000/20 轮跨回合缓冲，单轮超长拆子节不截断；SQLite + FTS5 节级索引，中文二元组；`mem_recall` 改为唯一混合检索入口（知识页 BM25 + 原话节 FTS5，RRF 0.5/0.5），`raw_search` 撤掉，`raw_rebuild` 只维护。原话页不进记忆索引、不混 BM25；子会话不写。测试 151 项。细节见 `docs/CHANGES-1.1.5.md` 与 `docs/HYBRID-SEARCH.md`。
 - **1.1.4（2026-12-02）**：区间页从只看尾部改为整段 10 段覆盖，前中后各留代表；漏段逐段补漏，页尾写「覆盖 X/Y 段；未覆盖 seq …」，去掉「输入过长」免责；区间输入按 user/assistant/tool 配额并在时间上均匀取样。测试 141 项通过。细节见 `docs/CHANGES-1.1.4.md`。
 - **1.1.3.next（2026-11-30）**：修区间页自动写页的模型路由——压缩事件里的 `provider/model` 是压缩引擎（`dsh-fish-jiyu/jiyu-v1`），不是聊天模型；现在优先用 `session.requestHeader()` 的当前会话路由，只有没有路由时才退到事件，并排除压缩引擎。另把 `finish.reason` 对象规范成 `kind` 字符串，诊断里不再出现 `[object Object]`。细节见 `docs/CHANGES-1.1.3.next.md`。

@@ -1,0 +1,241 @@
+/** 原话页：分页、完整性、SQLite 节检索（2026-12-02）。 */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { Store } from '../app.js'
+import { packPages, renderPage, extractTurns, verifyPage, runRawPages } from '../lib/raw-pages.js'
+import { openRawIndex, parseRawPage, searchText } from '../lib/raw-index.js'
+import { hybridSearch } from '../lib/hybrid-search.js'
+import { buildTools } from '../lib/tools/register.js'
+
+const fresh = () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'fm-raw-'))
+  const store = new Store(root, { scope: 'user:default' })
+  store.ensureHome()
+  return { root, store, cleanup: () => rmSync(root, { recursive: true, force: true }) }
+}
+
+function turnEvents(turn, user, assistant) {
+  return [
+    { type: 'turn/start', seq: turn * 10 + 1, data: { turn } },
+    { type: 'user/message', seq: turn * 10 + 2, data: { source: { kind: 'user' }, content: [{ type: 'text', text: user }] } },
+    { type: 'assistant/message', seq: turn * 10 + 3, data: { turn, message: { content: [{ type: 'text', text: assistant }] } } },
+    { type: 'turn/end', seq: turn * 10 + 4, data: { turn } },
+  ]
+}
+
+test('中文二元组：两字词也能切出来', () => {
+  assert.equal(searchText('压缩阈值'), '压缩 缩阈 阈值')
+  assert.equal(searchText('压缩'), '压缩')
+  assert.equal(searchText('DSH 压缩'), '压缩 dsh')
+})
+
+test('按轮分页：短对话尽量多装，最多 20 轮', () => {
+  const turns = Array.from({ length: 25 }, (_, i) => ({ turn: i + 1, chars: 100, seqFrom: i * 10 + 1, seqTo: i * 10 + 2, blocks: [{ seq: i * 10 + 1, role: '用户', text: `第${i + 1}轮` }] }))
+  const pages = packPages(turns, { maxChars: 6000, maxTurns: 20 })
+  assert.equal(pages.length, 2)
+  assert.equal(pages[0].turnCount, 20)
+  assert.equal(pages[1].units.length, 5)
+})
+
+test('单轮超过上限：拆子节，不截断', () => {
+  const text = '这是一段很长的回答。\n\n'.repeat(700)
+  const turns = [{ turn: 7, chars: text.length, seqFrom: 70, seqTo: 71, blocks: [{ seq: 71, role: '助手', text }] }]
+  const pages = packPages(turns, { maxChars: 6000, maxTurns: 20 })
+  assert.ok(pages.length > 1)
+  const all = pages.flatMap((page) => page.units).map((unit) => unit.blocks.map((block) => block.text).join('')).join('')
+  assert.equal(all, text)
+  assert.ok(pages.every((page) => page.chars <= 6000))
+  const rendered = renderPage(pages[0], '2026-12-02')
+  assert.match(rendered.text, /## turn 7（1\//)
+})
+
+test('写页 + 节索引：turn/seq 完整，中文两字能搜到轮次', async () => {
+  const { root, store, cleanup } = fresh()
+  try {
+    const events = [
+      ...turnEvents(1, '压缩阈值怎么定', '先看窗口，再决定触发线。'),
+      ...turnEvents(2, '那 0.5 合适吗', '当前体感比 0.35 好。'),
+    ]
+    const session = { snapshotEvents: () => events }
+    const first = await runRawPages({ store, session, event: { data: { turn: 1 } }, config: { rawPageTargetChars: 1, rawPageMaxTurns: 1 }, mode: 'on' })
+    assert.equal(first.status, 'ok')
+    const second = await runRawPages({ store, session, event: { data: { turn: 2 } }, config: { rawPageTargetChars: 1, rawPageMaxTurns: 1 }, mode: 'on' })
+    assert.equal(second.status, 'ok')
+    assert.equal(store.listPages().some((rel) => rel.startsWith('journal/raw/')), false)
+    assert.equal(store.listRawPages().length, 2)
+    store.rebuildIndex()
+    assert.doesNotMatch(store.read('index.md'), /journal\/raw\//)
+    const page1 = store.read(first.pages[0].page)
+    assert.match(page1, /\[seq 12\] 用户：压缩阈值怎么定/)
+    assert.match(page1, /\[seq 13\] 助手：先看窗口/)
+    assert.equal(verifyPage(page1, { units: extUnits(events, 1) }), true)
+
+    const index = await openRawIndex(root)
+    assert.notEqual(index, null)
+    try {
+      const hits = index.search('压缩')
+      assert.equal(hits.length, 1)
+      assert.equal(hits[0].turnFrom, 1)
+      assert.equal(hits[0].seqFrom, 12)
+      assert.match(hits[0].snippet, /压缩/)
+    } finally {
+      index.close()
+    }
+
+    // 重建：从页面解析后仍能搜到同一节
+    const pageText = store.read(first.pages[0].page)
+    const sections = parseRawPage(first.pages[0].page, pageText)
+    assert.equal(sections.length, 1)
+    assert.equal(sections[0].turnFrom, 1)
+  } finally {
+    cleanup()
+  }
+})
+
+function extUnits(events, turn) {
+  const turns = extractTurns(events)
+  const found = turns.find((item) => item.turn === turn)
+  return [{ ...found, part: 1, parts: 1 }]
+}
+
+
+test('幂等与重启续写：同一轮不重复，shadow 不落页', async () => {
+  const { root, store, cleanup } = fresh()
+  try {
+    const events = [...turnEvents(1, '第一轮', '回答一'), ...turnEvents(2, '第二轮', '回答二')]
+    const session = { snapshotEvents: () => events }
+    const first = await runRawPages({ store, session, event: { data: { turn: 1 } }, config: { rawPageTargetChars: 1, rawPageMaxTurns: 1 }, mode: 'on' })
+    assert.equal(first.status, 'ok')
+    const again = await runRawPages({ store, session, event: { data: { turn: 1 } }, config: { rawPageTargetChars: 1, rawPageMaxTurns: 1 }, mode: 'on' })
+    assert.equal(again.status, 'empty')
+    const pages = () => store.storage.listPages().filter((rel) => rel.startsWith('journal/raw/'))
+    assert.equal(pages().length, 1)
+
+    // 模拟重启：新 Store 读同一 state，继续写第二轮
+    const store2 = new Store(root, { scope: 'user:default' })
+    const second = await runRawPages({ store: store2, session, event: { data: { turn: 2 } }, config: { rawPageTargetChars: 1, rawPageMaxTurns: 1 }, mode: 'on' })
+    assert.equal(second.status, 'ok')
+    assert.equal(pages().length, 2)
+    assert.match(store2.read(second.pages[0].page), /第二轮/)
+  } finally {
+    cleanup()
+  }
+
+  const shadow = fresh()
+  try {
+    const events = turnEvents(1, '不该落页', '也不该落页')
+    const out = await runRawPages({ store: shadow.store, session: { snapshotEvents: () => events }, event: { data: { turn: 1 } }, config: {}, mode: 'shadow' })
+    assert.equal(out.status, 'shadow')
+    assert.deepEqual(shadow.store.storage.listPages().filter((rel) => rel.startsWith('journal/raw/')), [])
+  } finally {
+    shadow.cleanup()
+  }
+})
+
+
+test('索引可重建、同页可替换：旧节不残留', async () => {
+  const { root, cleanup } = fresh()
+  try {
+    const index = await openRawIndex(root)
+    try {
+      const one = { id: 'a:turn 1', heading: 'turn 1', turnFrom: 1, turnTo: 1, seqFrom: 1, seqTo: 1, text: '[seq 1] 用户：压缩阈值', chars: 20 }
+      index.indexPage('journal/raw/a.md', [one])
+      assert.equal(index.search('压缩').length, 1)
+      const two = { ...one, id: 'a:turn 1', text: '[seq 1] 用户：记忆整理', chars: 20 }
+      index.indexPage('journal/raw/a.md', [two])
+      assert.equal(index.search('压缩').length, 0)
+      assert.equal(index.search('记忆').length, 1)
+      const rebuilt = index.rebuild([{ page: 'journal/raw/a.md', sections: [two] }])
+      assert.equal(rebuilt, 1)
+      assert.equal(index.search('记忆').length, 1)
+    } finally {
+      index.close()
+    }
+  } finally {
+    cleanup()
+  }
+})
+
+
+test('mem_recall 融合知识页与原话节；raw_rebuild 仍可重建', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    const events = turnEvents(1, '压缩阈值怎么定', '先看窗口。')
+    const session = { snapshotEvents: () => events }
+    await runRawPages({ store, session, event: { data: { turn: 1 } }, config: { rawPageTargetChars: 1, rawPageMaxTurns: 1 }, mode: 'on' })
+    store.storage.write('projects/hybrid.md', '# hybrid\n\n压缩 知识页\n')
+    const tools = buildTools({ store, settings: {} })
+    const search = tools.find((tool) => tool.name === 'mem_recall')
+    const rebuild = tools.find((tool) => tool.name === 'raw_rebuild')
+    assert.ok(search)
+    assert.ok(rebuild)
+    const out = JSON.parse((await search.execute({ query: '压缩' })).text)
+    assert.equal(out.status, 'ok')
+    assert.match(out.result, /知识：projects\/hybrid\.md/)
+    assert.match(out.result, /原话：turn 1/)
+    assert.match(out.result, /seq 12-13/)
+    const hybrid = await hybridSearch(store, '压缩', { limit: 4 })
+    assert.equal(hybrid.items.some((item) => item.source === 'knowledge'), true)
+    assert.equal(hybrid.items.some((item) => item.source === 'raw'), true)
+    const rebuilt = JSON.parse((await rebuild.execute({})).text)
+    assert.equal(rebuilt.status, 'ok')
+    assert.equal(rebuilt.sections, 1)
+  } finally {
+    cleanup()
+  }
+})
+
+
+test('子会话不写页；不同会话用不同目录', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    const events = turnEvents(1, '主会话', '回答')
+    const sub = await runRawPages({ store, session: { id: 'sub-1', header: { delegationDepth: 1 }, snapshotEvents: () => events }, event: { data: { turn: 1 } }, config: { rawPageTargetChars: 1, rawPageMaxTurns: 1 }, mode: 'on' })
+    assert.equal(sub.status, 'subagent')
+    assert.deepEqual(store.listRawPages(), [])
+    const out = await runRawPages({ store, session: { id: 'main-1', snapshotEvents: () => events }, event: { data: { turn: 1 } }, config: { rawPageTargetChars: 1, rawPageMaxTurns: 1 }, mode: 'on' })
+    assert.equal(out.status, 'ok')
+    assert.match(out.pages[0].page, /journal\/raw\/main-1\//)
+  } finally {
+    cleanup()
+  }
+})
+
+
+test('原话页默认开启', () => {
+  const { store, cleanup } = fresh()
+  try {
+    assert.equal(store.config.rawPageMode, 'on')
+    assert.equal(store.config.rawPageMaxChars, 6000)
+  } finally {
+    cleanup()
+  }
+})
+
+
+test('跨回合缓冲：攒到目标才成页，不是一轮一页', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    const events = []
+    for (let turn = 1; turn <= 5; turn += 1) {
+      events.push(...turnEvents(turn, 'u'.repeat(500), 'a'.repeat(600)))
+    }
+    const session = { snapshotEvents: () => events }
+    const cfg = { rawPageTargetChars: 4500, rawPageMaxTurns: 20 }
+    for (let turn = 1; turn <= 4; turn += 1) {
+      const out = await runRawPages({ store, session, event: { data: { turn } }, config: cfg, mode: 'on' })
+      assert.equal(out.status, 'buffered')
+      assert.equal(store.listRawPages().length, 0)
+    }
+    const fifth = await runRawPages({ store, session, event: { data: { turn: 5 } }, config: cfg, mode: 'on' })
+    assert.equal(fifth.status, 'ok')
+    assert.equal(fifth.pages[0].turns >= 4, true)
+    assert.equal(store.listRawPages().length, fifth.pages.length)
+    assert.match(fifth.pages[0].page, /turn-1-/)
+  } finally {
+    cleanup()
+  }
+})

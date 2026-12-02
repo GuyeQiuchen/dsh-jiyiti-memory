@@ -47,6 +47,7 @@ import { autoMigrate, readAutoMigrate } from './lib/auto-migrate.js'
 import { readSeqRange } from './lib/seqread.js'
 // —— 旧页提醒模块（可删）：删掉这一行、lib/oldpage.js、boot 里那一段即可
 import { oldPageLine } from './lib/oldpage.js'
+import { runRawPages } from './lib/raw-pages.js'
 
 const DEFAULTS = {
   // 人格从哪来：inline = 插件注入（默认，现状）；preset = 由 agent preset 提供，插件不再注入。
@@ -100,6 +101,12 @@ const DEFAULTS = {
   scope: DEFAULT_SCOPE,
   // P4：页面存储实现。当前只认 markdown；Store 构造时也可直接注入适配器（测试用）。
   storage: 'markdown',
+  // 2026-12-02 原话页：只写 user/assistant 正文，默认关；先 shadow 观察再开 on。
+  rawPageMode: 'on',
+  rawPageDir: 'journal/raw',
+  rawPageTargetChars: 4500,
+  rawPageMaxChars: 6000,
+  rawPageMaxTurns: 20,
 }
 
 
@@ -281,8 +288,14 @@ class Store {
     return this.storage.invalidate(rel)
   }
 
+  /** 记忆页（不含原话页）；原话页单独走 raw_*，不混进 BM25/整理。 */
   listPages() {
-    return this.storage.listPages()
+    return this.storage.listPages().filter((rel) => !rel.startsWith('journal/raw/'))
+  }
+
+  /** 原话页；只给 raw_rebuild/诊断用，不参与普通记忆检索。 */
+  listRawPages() {
+    return this.storage.listPages().filter((rel) => rel.startsWith('journal/raw/'))
   }
 
   /**
@@ -795,6 +808,22 @@ export function apply(ctx, config = {}) {
         }
       }),
     )
+  }
+
+  // —— 原话页写入（可删）：turn/end 后按完成轮次装箱；默认 off，shadow 只算不写。
+  if (typeof ctx.on === 'function') {
+    ctx.effect(() => ctx.on('session/event', (session, event) => {
+      try {
+        if (event?.type !== 'turn/end') return
+        const mode = String(settings.rawPageMode ?? 'on')
+        if (mode !== 'shadow' && mode !== 'on') return
+        void runRawPages({ store, session, event, config: settings, mode }).catch((error) => {
+          console.warn(`[dsh-jiyiti-memory] raw pages failed: ${String(error?.message ?? error)}`)
+        })
+      } catch (error) {
+        console.warn(`[dsh-jiyiti-memory] raw pages hook failed: ${String(error?.message ?? error)}`)
+      }
+    }))
   }
 
   // 2026-11-28 P3-S1：工具定义搬进 lib/tools/register.js，这里只负责注册。

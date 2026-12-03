@@ -66,6 +66,8 @@ SQLite 只是索引，Markdown 是原文源。删掉 DB 后可用 `raw_rebuild` 
 | `mem_recall` | 唯一检索入口：知识页 BM25 + 原话节 FTS5，默认只查当前会话，返回带 `knowledge / raw` 和会话标签的结果 |
 | `raw_rebuild` | 维护用：从 `journal/raw/**.md` 重建索引 |
 
+整理引擎会在 `mem_consolidate` / 自动整理的 D 段读取当前会话的原话节，按日期 + turn 归组；只做原料，不自动写页。
+
 原文细节：
 
 ```text

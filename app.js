@@ -48,6 +48,7 @@ import { readSeqRange } from './lib/seqread.js'
 // —— 旧页提醒模块（可删）：删掉这一行、lib/oldpage.js、boot 里那一段即可
 import { oldPageLine } from './lib/oldpage.js'
 import { runRawPages } from './lib/raw-pages.js'
+import { collectRawMaterial, groupRawMaterial } from './lib/raw-material.js'
 
 const DEFAULTS = {
   // 人格从哪来：inline = 插件注入（默认，现状）；preset = 由 agent preset 提供，插件不再注入。
@@ -209,7 +210,14 @@ class Store {
   generateConsolidationDraft() {
     const pages = this.listPages().map((rel) => ({ rel, text: this.read(rel) }))
     const entries = parseLogEntries(this.read('log.md'))
-    const result = draftConsolidation({ entries, pages, minGroup: 3, maxSpanDays: 30, threshold: 0.5 })
+    // 2026-12-03：原话页也是整理原料；只取当前会话，避免分会话的对话混进主会话的判断。
+    let rawDrafts = []
+    try {
+      rawDrafts = groupRawMaterial(collectRawMaterial(this, { session: this.activeSession }))
+    } catch {
+      rawDrafts = []
+    }
+    const result = draftConsolidation({ entries, pages, rawDrafts, minGroup: 3, maxSpanDays: 30, threshold: 0.5 })
     result.markdown = draftMarkdown(result)
     expireDrafts(this.root)
     return writeDraft(this.root, result)

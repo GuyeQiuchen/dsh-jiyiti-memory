@@ -109,7 +109,7 @@ test('稿件渲染：带来源，冲突单列', () => {
   const text = draftMarkdown(result)
   assert.match(text, /风扇曲线 ×2/)
   assert.match(text, /来源：2026-11-01/)
-  assert.match(text, /需人工判断/)
+  assert.match(text, /需模型判断/)
 })
 
 test('变更表：同一事实的旧值标 stale、新值标 latest', () => {
@@ -140,6 +140,6 @@ test('草案分三块：A 变更表 / B 同题簇 / C 冲突', () => {
   const text = draftMarkdown(result)
   assert.match(text, /## A\. 变更表/)
   assert.match(text, /## B\. 同题簇/)
-  assert.match(text, /## C\. 需人工判断/)
+  assert.match(text, /## C\. 需模型判断/)
   assert.match(text, /\| 1\.0\.1 \| 最新 \|/)
 })

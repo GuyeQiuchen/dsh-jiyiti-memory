@@ -143,3 +143,11 @@ test('草案分三块：A 变更表 / B 同题簇 / C 冲突', () => {
   assert.match(text, /## C\. 需模型判断/)
   assert.match(text, /\| 1\.0\.1 \| 最新 \|/)
 })
+
+test('铁律：写在代码里、默认开启、不受家规预算影响', async () => {
+  const { hardRulesText, HARD_RULES } = await import('../lib/rules.js')
+  const on = hardRulesText({ config: {} })
+  assert.match(on, /^· 铁律：说时间前先看钟，再算时间差$/)
+  assert.equal(hardRulesText({ config: { hardRules: false } }), '', '关掉时必须不注入')
+  assert.equal(HARD_RULES.length >= 1, true)
+})

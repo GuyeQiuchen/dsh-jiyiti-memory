@@ -26,7 +26,7 @@ import { indexPaths } from './lib/indexcheck.js'
 import { buildTools } from './lib/tools/register.js'
 import { ensureHome } from './lib/scaffold.js'
 import { checkIndex, rebuildIndex, indexEntryFor } from './lib/index-edit.js'
-import { ruleItems, rulesText, wrapRules, fitRules, rulesStatus, addRule, pushRuleRow } from './lib/rules.js'
+import { ruleItems, rulesText, wrapRules, fitRules, rulesStatus, addRule, pushRuleRow, hardRulesText } from './lib/rules.js'
 import { indexLines, logLines, growthText } from './lib/boot-display.js'
 import { flattenText, clip } from './lib/text.js'
 import { bootTextSync, workBrief } from './lib/boot.js'
@@ -36,7 +36,7 @@ import { findConflicts } from './lib/conflicts.js'
 import { readRecords, checkRecords as auditRecords, supersede as supersedeRecord, archive as archiveRecord, expire as expireRecord, migrateRecords, hideSections, recordsByPage, hiddenSectionsForPage, normalizeScope, recordScope, DEFAULT_SCOPE } from './lib/records.js'
 import { createStorage } from './lib/storage.js'
 import { draftLine, expireDrafts, writeDraft } from './lib/drafts.js'
-import { lossPath, mustKeepLines, looksLikeConstraint, termsOf, survivalCheck, liveText, recordLoss, clearLoss, lossWarning } from './lib/survival.js'
+import { lossPath, mustKeepLines, looksLikeConstraint, termsOf, survivalCheck, liveText, recordLoss, clearLoss, lossWarning, lossPending } from './lib/survival.js'
 // —— 硬信息判定（可删）：删掉这一行、lib/hardinfo.js、queryHint 里那两行即可
 // —— 度量模块（可删）：删掉这一行、lib/metrics.js、recall 里两处 bumpMetric 和 status 里那行 metrics 即可
 import { bumpMetric, metricsLine } from './lib/metrics.js'
@@ -332,6 +332,9 @@ class Store {
 
   rulesText() { return rulesText(this) }
 
+  // 2026-12-05：铁律（写死在代码里、不受家规预算裁剪）。
+  hardRulesText() { return hardRulesText(this) }
+
   wrapRules(text, perLine = 6) { return wrapRules(text, perLine) }
 
   fitRules(max) { return fitRules(this, max) }
@@ -365,6 +368,8 @@ class Store {
   clearLoss() { return clearLoss(this) }
 
   lossWarning() { return lossWarning(this) }
+
+  lossPending() { return lossPending(this) }
 
   // 收到压缩事件时核对：被压掉的历史里那些「别这样」「以后都」还在不在
   // 只认主人亲手打的字：检查点、时间注入、运行时上下文也都是 user/message，

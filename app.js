@@ -436,7 +436,11 @@ class Store {
     const lost = verdicts.filter((v) => !v.kept)
     if (lost.length) {
       this.recordLoss(lost)
-      this.appendLogOnce('压缩可能压丢约束', lost.map((v) => v.text).join('；').slice(0, 600))
+      // 2026-12-06（主人定）：标题带上原话前 12 字，别让 log 里堆一串同名条目，
+      // 以后翻账时能直接看出"这条记的是哪句话"。
+      const head = Array.from(String(lost[0]?.text ?? '')).slice(0, 12).join('')
+      const more = lost.length > 1 ? `（+${lost.length - 1}）` : ''
+      this.appendLogOnce(`压缩可能压丢约束：${head}${more}`, lost.map((v) => v.text).join('；').slice(0, 600))
     } else {
       this.clearLoss()
     }

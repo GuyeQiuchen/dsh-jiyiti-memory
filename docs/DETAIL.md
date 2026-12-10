@@ -11,6 +11,7 @@
 - 索引里 salience 最高的几页（标题 + 一句摘要）
 - 最近 1–2 条动态
 - 一句提示：细节用 `mem_recall`
+- 一条铁律吗？不在这里——铁律（`hardRules`，默认开）在家规之后单独一行，不占家规预算
 
 家规单独走一块预算，是为了让口癖纠正不用去挤人格行那 320 字符：改字只改 `house-rules.md`，预算只在配置里调。
 
@@ -73,6 +74,7 @@
 | `rulesPage` | `identity/house-rules.md` | 家规页；取 `<!-- rules:start/end -->` 之间的内容注入，独立预算 |
 | `maxRulesChars` | 500 | 家规注入区上限；挤不下时先调大这个再压缩条目 |
 | `maxRuleChars` | 22 | `rule_add` 单条 `short` 短语的长度上限 |
+| `hardRules` | true | 铁律默认注入（「说时间前先看钟，再算时间差」）；置 false 是紧急回滚开关，不占家规预算 |
 | `rulesHint` | true | 家规为空时，boot 里注入一句「用 rule_add 记一条」的提示；置 false 关掉 |
 | `alarm` | true | 定时叫醒 / 整理轮的总开关。置 false 后不再给会话挂任务、也不跑「分数够了才叫」的轮询；已建的任务要自己删 |
 | `hintMaxChars` | 400 | 自动预取最多占多少字 |
@@ -89,7 +91,7 @@
 | `moodTtlHours` | 8 | 心情行的有效期 |
 | `oldPage` | true | 旧页轮转指针的开关 |
 | `oldPageDays` | 7 | 多少天没被碰过才算「旧页」 |
-| `warnMaxAgeMs` | 7200000 | 约束丢失警告的保质期 |
+| `warnMaxAgeMs` | 7200000 | 只剩 `lossWarning()` 在用；boot 已不再注入该警告（2026-12-11 起），待核清单本身不设过期 |
 
 ## 叫醒与整理轮（可关）
 
@@ -118,7 +120,9 @@
 - `autoInterval` 打开后，被压区间的原文会发给当前 provider/model；介意隐私就保持关闭。
 ## 约束存活核对（0.3.3）
 
-压缩之后核对「必须活着」那一页和被打捞历史里的硬约束还在不在。挂在宿主的 `compaction/summary` 事件上，不认具体压缩引擎；丢了就写 `.fish-memory/compaction-loss.json` 并在下一轮 boot 里带一行 ⚠ 提醒，同时记一条 log。
+压缩之后核对「必须活着」那一页和被打捞历史里的硬约束还在不在。挂在宿主的 `compaction/summary` 事件上，不认具体压缩引擎；丢了就写 `.fish-memory/compaction-loss.json`，同时记一条 log。
+
+**2026-12-11 起，boot 不再注入这行 ⚠。** 原因：判丢只能靠否定词猜，14 条同名记录里真硬约束只有 3 条，假阳性约六成，每轮念一遍等于教人无视它。现在记录照旧，由 `survival.lossPending()` 原样交给整理工作单（`mem_consolidate` 的 `pendingChecks`），判断权交给模型。
 
 配置：`mustKeepPage`（默认 `identity/must-keep.md`）、`survivalCoverage`（默认 0.6）、`keywordCoverage`（默认 0.5）、`maxWarnChars`（默认 180）。家规不参与核对——它在 system 每轮重发，压不掉。
 
@@ -201,7 +205,7 @@
 
 - 每 10 分钟 +1，满分 7；
 - 干一轮短活（1–2 次工具调用）−2，长活（3 次以上）−3；这一轮结束时结算一次（不是每个工具扣一次）；
-- 过 3：boot **最前面**顶一段「可以自己挑一件事做」，位置只比主人这句话低；
+- 过 3：boot **最前面**顶一段「可以自己挑一件事做」（措辞明确「什么都不做也行」），位置只比主人这句话低；
 - 过 5：在接下来一小时内随机挑一个时刻，到点再唤一次；
 - 到 7：再多挑一个，两次都落在接下来一小时内。
 

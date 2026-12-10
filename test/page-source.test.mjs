@@ -35,6 +35,14 @@ test('写页给 seq：接受，标题带来源', () => {
   assert.match(text, /seq 1-2/)
 })
 
+test('写页标题带日期和时间，精确到秒', () => {
+  const { root, store } = fresh()
+  const out = store.appendPage('projects/timed.md', '带时间的正文', 'seq 1-2')
+  assert.equal(out.status, 'ok')
+  const text = readFileSync(path.join(root, 'projects/timed.md'), 'utf8')
+  assert.match(text, /## \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] 补充/)
+})
+
 test('写页给 file / tool：接受', () => {
   const { store } = fresh()
   assert.equal(store.appendPage('projects/f.md', '正文', 'file docs/x.md:3').status, 'ok')

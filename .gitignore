@@ -7,3 +7,4 @@ index.full.js*
 .DS_Store
 *.tgz
 *.0.6.3-orig
+results/

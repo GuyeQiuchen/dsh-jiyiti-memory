@@ -80,17 +80,6 @@ test('切到另一 scope 只召回另一节', () => {
   assert.doesNotMatch(out.result, /默认内容/)
 })
 
-test('queryHint 用当前 config scope', () => {
-  const { store } = fresh()
-  store.appendPage('projects/default.md', '提示词 默认内容', 'seq 1-2')
-  store.appendPage('projects/project.md', '提示词 项目内容', 'seq 3-4', undefined, undefined, 'project:jiyiti')
-  store.lastQuery = '提示词'
-  store.config.scope = 'project:jiyiti'
-  const hint = store.queryHint()
-  assert.match(hint, /projects\/project\.md/)
-  assert.doesNotMatch(hint, /projects\/default\.md/)
-})
-
 test('旧记录缺 scope 按 user:default，且 checkRecords 不判 invalid', () => {
   const { root, store } = fresh()
   store.appendPage('projects/legacy-scope.md', '旧记录专用词', 'seq 1-2')
@@ -197,13 +186,3 @@ test('mem_conflicts 默认当前 scope，scope=all 跨作用域', async () => {
   assert.equal(all.total, 1)
 })
 
-test('同页跨 scope 的 queryHint 不指向被藏起来的节', () => {
-  const { store } = fresh()
-  store.appendPage('projects/mixed.md', '提示污染词 默认甲', 'seq 11-12')
-  store.appendPage('projects/mixed.md', '提示污染词 项目乙', 'seq 13-14', undefined, undefined, 'project:jiyiti')
-  store.lastQuery = '提示污染词'
-  store.config.scope = 'project:jiyiti'
-  const hint = store.queryHint()
-  assert.match(hint, /seq 13-14/)
-  assert.doesNotMatch(hint, /seq 11-12/)
-})

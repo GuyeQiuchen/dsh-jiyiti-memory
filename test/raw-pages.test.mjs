@@ -27,10 +27,16 @@ function turnEvents(turn, user, assistant) {
   ]
 }
 
-test('中文二元组：两字词也能切出来', () => {
-  assert.equal(searchText('压缩阈值'), '压缩 缩阈 阈值')
-  assert.equal(searchText('压缩'), '压缩')
-  assert.equal(searchText('DSH 压缩'), '压缩 dsh')
+test('中文切词：词 + 单字（2026-12-12 改）', () => {
+  // 词表命中给整词，单字保覆盖；老版本只有二元组，单字查询会整片漏
+  assert.equal(searchText('压缩阈值'), '压缩 阈值 压 缩 阈 值')
+  assert.equal(searchText('压缩'), '压缩 压 缩')
+  assert.equal(searchText('DSH 压缩'), '压缩 压 缩 dsh')
+})
+
+test('单字也进索引（查「溯」有 98 节，二元组时只有 4 节）', () => {
+  assert.equal(searchText('溯那边'), '溯 那 边')
+  assert.ok(searchText('溯').includes('溯'))
 })
 
 test('按轮分页：短对话尽量多装，最多 20 轮', () => {

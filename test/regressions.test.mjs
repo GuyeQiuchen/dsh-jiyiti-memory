@@ -28,13 +28,6 @@ test('rule_add 能写进去（today 缺 import 的回归）', () => {
   assert.ok(store.rulesText().includes('说错要认'))
 })
 
-test('queryHint 不抛 ReferenceError（answerable / lastCompaction 缺 import）', () => {
-  const { store } = fresh()
-  writeFileSync(path.join(store.root, 'projects', 'p.md'), '# p\n鲫鱼阈值是 0.5。', 'utf8')
-  store.lastQuery = '鲫鱼阈值'
-  assert.doesNotThrow(() => store.queryHint())
-})
-
 test('草案同日不复用文件名，apply 不会命中旧行', () => {
   const { root } = fresh()
   const a = writeDraft(root, { markdown: '# A', drafts: [{ title: '甲' }] })
@@ -60,7 +53,7 @@ test('boot 超预算时保住人格与家规，不为情绪行砍掉前缀', () 
     '---', 'title: 家规', '---', '<!-- rules:start -->', '规则一', '规则二', '规则三', '规则四', '<!-- rules:end -->', '',
   ].join('\n'), 'utf8')
   const deps = {
-    CORE_PERSONA: '人格基干', wakeLine: () => '', moodLineWithin: () => '· 情绪：平静（可以做事）',
+    personaText: '人格基干', wakeLine: () => '', moodLineWithin: () => '· 情绪：平静（可以做事）',
     tidyDue: () => ({ due: false }), tidyLine: () => '', diaryLine: () => '', oldPageLine: () => '',
     compactionLine: () => '', bumpMetric: () => {}, draftLine: () => '',
   }

@@ -1,6 +1,6 @@
 {
   "name": "dsh-jiyiti-memory",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "type": "module",
   "description": "Compact long-term memory for DeepSeek Harness sessions: compact boot block, separately budgeted house-rules and growth blocks with rule_add/rule_status so correction lessons persist, plus on-demand recall tools.",
   "exports": {
@@ -39,7 +39,7 @@
   "homepage": "https://github.com/GuyeQiuchen/dsh-jiyiti-memory#readme",
   "engines": {
     "node": ">=20.11",
-    "dsh": "^0.2.2-rc.1"
+    "dsh": "*"
   },
   "main": "index.js",
   "author": "GuyeQiuchen",
@@ -60,9 +60,9 @@
     "registry": "https://registry.npmjs.org"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-compaction": "^0.2.2-rc.1",
-    "@deepseek-ai/dsh-llm": "^0.2.2-rc.1",
-    "@deepseek-ai/dsh-util-values": "^0.2.2-rc.1",
+    "@deepseek-ai/dsh-compaction": "*",
+    "@deepseek-ai/dsh-llm": "*",
+    "@deepseek-ai/dsh-util-values": "*",
     "@deepseek-ai/schemastery": "^3.19.0"
   }
 }

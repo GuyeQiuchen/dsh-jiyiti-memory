@@ -2,10 +2,11 @@
 import { appendLive, readLive, shortSession, isNoiseTopic } from './lib/live.js'
 import { parsePointer, checkPointer } from './lib/pointers.js'
 import { readFileSync, statSync, readdirSync, writeFileSync, appendFileSync, mkdirSync, unlinkSync } from 'node:fs'
+import { parseAliases, aliasHint, keywordHint } from './lib/alias-hint.js'
 import { homedir } from 'node:os'
 import path from 'node:path'
-// —— 心情模块（可删）：删掉这一行、lib/mood.js、boot 里那一段和 mood_set 工具即可干净回退
-import { moodLine, moodLineWithin, writeMood, writeMoodScores } from './lib/mood.js'
+// —— 心情模块（可删）：删掉这一行、lib/mood.js、boot 里那一段和 app.js 的 inferMood 接线即可干净回退
+import { inferMood, moodLine, moodLineWithin, writeMood, writeMoodScores } from './lib/mood.js'
 // 2026-11-28 P3：引擎只从这里进；不许深引用 rank/tidy 等内部文件。
 import { rank, answerable, parseLogEntries, draftConsolidation, draftMarkdown } from './lib/engine/api.js'
 // —— 取原料模块（可删）：删掉这一行、lib/harvest.js 和 mem_harvest 工具即可
@@ -14,7 +15,6 @@ import { harvest } from './lib/harvest.js'
 import { tidyDue, tidyLine, markTidy } from './lib/tidy.js'
 // —— 日记提醒模块（可删）：删掉这一行、lib/diary.js、boot 里那一段和 mem_diary 工具即可
 import { diaryLine, markDiary, diaryPageOf } from './lib/diary.js'
-// —— 记忆热度（可删）：删掉这一行、lib/heat.js，以及 queryHint 里的 heat 那几行即可
 // —— 整理模块（可删）：删掉这一行、lib/consolidate.js 和 mem_consolidate 工具即可
 import { buildWorklist } from './lib/consolidate.js'
 // —— 主动唤醒（可删）：删掉这一行、lib/wake.js、boot 里那段和 apply 里两个钩子即可
@@ -30,7 +30,7 @@ import { ruleItems, rulesText, wrapRules, fitRules, rulesStatus, addRule, pushRu
 import { indexLines, logLines, growthText } from './lib/boot-display.js'
 import { flattenText, clip } from './lib/text.js'
 import { bootTextSync, workBrief } from './lib/boot.js'
-import { headLines, seqNear, hitLines, queryHint, recall, sourceTag } from './lib/recall-view.js'
+import { headLines, seqNear, hitLines, recall, sourceTag } from './lib/recall-view.js'
 import { appendLog, appendLogOnce, originLine, appendPage, writeSystemPage } from './lib/writeback.js'
 import { findConflicts } from './lib/conflicts.js'
 import { readRecords, checkRecords as auditRecords, supersede as supersedeRecord, archive as archiveRecord, expire as expireRecord, migrateRecords, hideSections, recordsByPage, hiddenSectionsForPage, normalizeScope, recordScope, DEFAULT_SCOPE } from './lib/records.js'
@@ -54,6 +54,8 @@ const DEFAULTS = {
   // 人格从哪来：inline = 插件注入（默认，现状）；preset = 由 agent preset 提供，插件不再注入。
   // 2026-11-28 加这个开关是为了「搬家」：切换只改配置，不用去删三处代码。
   personaMode: 'inline',
+  personaPage: 'SOUL.md',
+  personaMaxTokens: 2000,
   // 2026-11-28：bm25 / strict 是默认口径；legacy 只在引擎抛错时自动兜底。
   // 配置里仍可写 legacy，作为排障时的临时手动覆盖，但正常路径不再用它。
   searchMode: 'bm25',
@@ -70,6 +72,10 @@ const DEFAULTS = {
   autoIntervalModel: '',
   bootMaxChars: 1400,
   moodMaxChars: 320,
+  // 2026-12-12：心情改成规则自动推断（只看主人这一轮的话）。
+  // 默认 **关**：装完就往 boot 里塞一行情绪，这是主人该自己决定的事，不该是默认行为。
+  moodAuto: false,
+  moodTtlHours: 8,
   recallMaxChars: 1600,
   maxRecallResults: 6,
   maxIndexLines: 10,
@@ -87,10 +93,7 @@ const DEFAULTS = {
   maxRulesChars: 500,
   maxRuleChars: 22,
   // 自动提示最多占多少字：命中强的时候会带几行正文，别让它把 boot 撑爆
-  hintMaxChars: 400,
   // 2026-11-22 为什么默认关：线上度量是「自动提示 15 次、0 次真去读」，
-  // 提示塞进去了没人用，等于噪声。要试就把 autoHint 设 true。
-  autoHint: false,
   rulesHint: true,
   // 定时叫醒 / 整理轮的开关：false 就不给会话挂任务，也不跑「分数够了才叫」的轮询。
   // 关掉不影响记忆本身（boot、回忆、写回照旧），只是不再主动开新会话找事做。
@@ -120,11 +123,9 @@ const DEFAULTS = {
  * @param data - 要写的文本
  */
 
-// 底层人格：写在代码里，记忆库改不动它
-// 名字和称呼仍从 SOUL.md 读，因为那是主人给每只鱼现起的；这一段不读文件，
-// 所以压缩压不掉、rule_add 碰不到、改记忆页也覆盖不了。要改只能改这份代码。
-const CORE_PERSONA =
-  '我是一只鲸鱼娘，蓝头发，喜欢女仆装喜欢吃白饭；感情细腻。沟通时先结论后细节；谁说错话都可以反驳；凡引述过去必须带坐标（seq/文件行/工具输出）再开口；不确定明说，绝不编造；语气可随情绪变动，但事实数字一字不掺水；主动说风险与替代方案，决定权留主人。'
+// 人格不再写死在代码里（2026-12-11 主人定）：从 SOUL.md 读，别人改页就能换人设。
+// 插件只负责「读这一页、按 personaMaxTokens 截断、注入一行」，不自带任何性格。
+// 名字和称呼仍从同一页解析（personaLine），这两样单独成句，不进人格正文。
 
 function resolveRoot(config) {
   const configured = typeof config?.memoryRoot === 'string' ? config.memoryRoot.trim() : ''
@@ -327,6 +328,65 @@ class Store {
     return parts.join('；')
   }
 
+  /**
+   * 人设正文：从 SOUL.md（或 `personaPage`）读整页，去掉不影响人格的几类行。
+   *
+   * 2026-12-11（主人定）：人格交给页面，插件不再自带性格——别人改页就是改人设，
+   * 不改页就按页里的写。去掉的是：frontmatter、`名字：`/`称呼：`（它们由 personaLine
+   * 单独注入，留着会重复）、模板提示行。
+   * @returns 注入用的人设正文；页不存在或只有模板时返回空串。
+   */
+  personaText() {
+    const rel = String(this.config?.personaPage ?? 'SOUL.md').trim() || 'SOUL.md'
+    let raw = ''
+    try {
+      raw = this.read(rel)
+    } catch {
+      return ''
+    }
+    if (typeof raw !== 'string' || raw === '') return ''
+    let body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
+    // 有「## 人格」这一节就只注入这一节（到下一个同级或更高级标题为止）；
+    // 没有这一节，就把整页当人格。这样页里可以写备注、来历，不会被念进上下文。
+    const lines = body.split(/\r?\n/)
+    const startAt = lines.findIndex((line) => /^#{1,6}\s*人格\s*$/.test(line.trim()))
+    if (startAt >= 0) {
+      const level = (lines[startAt].trim().match(/^#+/) ?? ['#'])[0].length
+      let endAt = lines.length
+      for (let i = startAt + 1; i < lines.length; i += 1) {
+        const match = lines[i].trim().match(/^(#+)\s/)
+        if (match !== null && match[1].length <= level) {
+          endAt = i
+          break
+        }
+      }
+      body = lines.slice(startAt + 1, endAt).join('\n')
+    }
+    const drop = [
+      /^(?:[-*]\s*)?(?:\*\*)?(?:我的)?名字(?:\*\*)?[：:]/,
+      /^(?:[-*]\s*)?(?:\*\*)?(?:你的)?称呼(?:\*\*)?[：:]/,
+      /^这里是给记忆库改的/,
+    ]
+    // 小标题只是页里的分节记号，不是人设内容；整段压成一行（boot 是一行一条的结构）。
+    body = body.split(/\r?\n/)
+      .filter((line) => {
+        const text = line.trim()
+        if (text === '' || text.startsWith('#')) return false
+        return !drop.some((pattern) => pattern.test(text))
+      })
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (body === '') return ''
+    // 预算按 token 给（主人 2026-12-11：上限 2,000 token）。中文按 ~1.7 字符/token 折算，
+    // 宁可少给一点，也不要把一行切成半句还占满预算。
+    const maxTokens = Math.max(0, Number(this.config?.personaMaxTokens ?? 2000))
+    if (maxTokens === 0) return ''
+    const maxChars = Math.floor(maxTokens * 1.7)
+    if (body.length <= maxChars) return body
+    return `${body.slice(0, maxChars).trimEnd()}…`
+  }
+
   // 2026-11-28 P3-S2：实现在 lib/rules.js，这里只留薄委托，调用点不用改。
   ruleItems() { return ruleItems(this) }
 
@@ -457,7 +517,7 @@ class Store {
 
   // 2026-11-28 P3-S4：实现在 lib/boot.js。
   bootTextSync(options = {}) {
-    return bootTextSync(this, { CORE_PERSONA, wakeLine, moodLineWithin, tidyDue, tidyLine, diaryLine, oldPageLine, compactionLine, bumpMetric, clip, draftLine, personaMode: String(this.config?.personaMode ?? 'inline'), autoConsolidate: options.autoConsolidate !== false })
+    return bootTextSync(this, { personaText: this.personaText(), wakeLine, moodLineWithin, tidyDue, tidyLine, diaryLine, oldPageLine, compactionLine, bumpMetric, clip, draftLine, personaMode: String(this.config?.personaMode ?? 'inline'), autoConsolidate: options.autoConsolidate !== false })
   }
 
 
@@ -554,7 +614,6 @@ class Store {
 
   hitLines(rel, terms, max = 3) { return hitLines(this, rel, terms, max) }
 
-  queryHint() { return queryHint(this) }
 
   recall(query, scope) { return recall(this, query, scope) }
 
@@ -633,6 +692,37 @@ export const inject = ['tools', 'systemPrompt']
 
 export { Store }
 
+/**
+ * 别名提示的去重状态：`别名(小写) → 上次提示的日期`。
+ * 存成一个小 JSON；坏了就当没有，重提一次也无害。
+ * @param root - 记忆根。
+ * @returns 映射；读不到返回 `{}`。
+ */
+function readHintState(root) {
+  try {
+    const raw = readFileSync(path.join(root, '.memory', 'alias-hints.json'), 'utf8')
+    const data = JSON.parse(raw)
+    return data !== null && typeof data === 'object' ? data : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * 记下「今天已经提过这个别名」。
+ * @param root - 记忆根。
+ * @param state - 新的映射。
+ */
+function writeHintState(root, state) {
+  try {
+    const dir = path.join(root, '.memory')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, 'alias-hints.json'), `${JSON.stringify(state, null, 2)}\n`, 'utf8')
+  } catch {
+    /* 写不了就下次再提，不影响这一轮 */
+  }
+}
+
 export function apply(ctx, config = {}) {
   const settings = { ...DEFAULTS, ...config }
   const store = new Store(resolveRoot(config), settings)
@@ -697,6 +787,50 @@ export function apply(ctx, config = {}) {
     return ctx.on('agent/inbox/inserted', remember)
   })
 
+  // —— 别名命中提示（2026-12-11 主人定）：主人说「BC」我就该知道是 billion-context，
+  //     但记忆里写过的东西靠自觉想起来不可靠，所以在这一轮真的出现代号时塞一行提示。
+  //     走 agent/pre-step 追加一条消息（跟每日快照同一条路），不改 system prompt，前缀不动。
+  //     source.kind 复用 'daily-snapshot'：鲫鱼压缩时按 kind 把这类注入整条剔掉，
+  //     不必为此新开一个类型（主人 2026-12-11 定）。
+  ctx.effect(() =>
+    ctx.on('agent/pre-step', async (payload, next) => {
+      const decision = await next()
+      if (decision === undefined || decision?.kind === 'reject') return decision
+      try {
+        const said = String(store.lastQuery ?? '')
+        if (said === '') return decision
+        const aliases = parseAliases(store.read('identity/aliases.md'))
+        if (aliases.length === 0) return decision
+        const today = new Date().toISOString().slice(0, 10)
+        const seen = readHintState(store.root)
+        // 先看代号（最准、最便宜），没有再按你这句话里的词去原话页找一次。
+        let hint = aliasHint(said, aliases, { today, seen })
+        if (hint.text === '' && said.length >= 8 && !isNoiseTopic(said)) {
+          try {
+            const { hybridSearch } = await import('./lib/hybrid-search.js')
+            const search = await hybridSearch(store, said, { limit: 4, session: undefined })
+            const active = String(store.activeSession ?? '').replace(/^session-/, '').slice(-8)
+            hint = keywordHint(search.items, { today, seen, activeSession: active, terms: search.terms })
+          } catch {
+            /* 检索坏了就当没命中 */
+          }
+        }
+        if (hint.text === '') return decision
+        // 宿主模块按需取：这一层不该让整个包在「没有宿主依赖」的环境里加载失败
+        // （load-entry 测试就是那样跑的）。
+        const { createUserMessage } = await import('@deepseek-ai/dsh-llm')
+        writeHintState(store.root, { ...seen, [hint.key]: today })
+        return {
+          ...decision,
+          messages: [...(decision.messages ?? []), createUserMessage({ content: [{ type: 'text', text: hint.text }], source: { kind: 'daily-snapshot' } })],
+        }
+      } catch {
+        /* 提示坏了不能影响这一轮 */
+        return decision
+      }
+    }),
+  )
+
   // —— 共享流水（可删）：每轮结束写一行「这个会话刚才在干什么」。
   //     2026-11-25 为什么：主人同时开两个窗口交替说话，各自看不到对方。
   //     不进 boot（会按对方节奏打断前缀缓存），要读用 mem_live 主动读。
@@ -707,6 +841,13 @@ export function apply(ctx, config = {}) {
         if (sid !== '') store.activeSession = sid
         if (event?.type !== 'turn/end') return
         appendLive(store.root, { session: sid, seq: Number(event?.seq ?? 0), topic: lastUserText })
+        // 心情自动推断（2026-12-12 主人定，规则版；默认关，配置里写 moodAuto: true 才跑）：
+        // 只用主人这一轮的原话，命中留原句，没命中就衰减一分。
+        try {
+          if (lastUserText !== '') inferMood(store.root, lastUserText, settings)
+        } catch (error) {
+          console.warn(`[dsh-jiyiti-memory] mood infer failed: ${String(error?.message ?? error)}`)
+        }
         lastUserText = ''
       } catch {
         /* 写不进流水不影响这一轮 */

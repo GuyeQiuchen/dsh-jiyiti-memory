@@ -51,7 +51,7 @@ journal/raw/<会话短id>/YYYY-MM-DD/turn-<from>-<to>.md
 <memoryRoot>/.memory/raw-index.sqlite
 ```
 
-SQLite 只是索引，Markdown 是原文源。删掉 DB 后可用 `raw_rebuild` 从页面重建。
+SQLite 只是索引，Markdown 是原文源。删掉 DB 后可用 `mem_call(action:"rebuild")`（旧名 `raw_rebuild`）从页面重建。
 
 中文按「词 + 单字」进 FTS5：词表（14 万条）做前置最大匹配给整词，单字跟在后面保覆盖。
 
@@ -64,19 +64,19 @@ SQLite 只是索引，Markdown 是原文源。删掉 DB 后可用 `raw_rebuild` 
 因为单字查询要去比索引里的二元组，只有"前后是空格/标点"的行能中。
 切法变了会触发一次自动重建（`schemaVersion` 对不上时清空并从 `journal/raw/**` 重灌）。
 
-## 工具
+## 工具（统一入口 `mem_call`）
 
-| 工具 | 作用 |
+| action | 作用 |
 | --- | --- |
-| `mem_recall` | 唯一检索入口：知识页 BM25 + 原话节 FTS5，默认只查当前会话，返回带 `knowledge / raw` 和会话标签的结果 |
-| `raw_rebuild` | 维护用：从 `journal/raw/**.md` 重建索引 |
+| `recall` | 唯一检索入口：知识页 BM25 + 原话节 FTS5，默认当前会话优先、不够时从其他会话补位，返回带 `knowledge / raw` 和会话标签的结果 |
+| `rebuild`（旧名 `raw_rebuild`） | 维护用：从 `journal/raw/**.md` 重建索引 |
 
-整理引擎会在 `mem_consolidate` / 自动整理的 D 段读取当前会话的原话节，按日期 + turn 归组；只做原料，不自动写页。
+整理引擎会在 `consolidate`（旧名 `mem_consolidate`）/ 自动整理的 D 段读取当前会话的原话节，按日期 + turn 归组；只做原料，不自动写页。
 
 原文细节：
 
 ```text
-mem_recall 命中原话节 → 拿 seq → mem_seq 取回原始事件
+mem_call(action:"recall") 命中原话节 → 拿 seq → mem_call(action:"seq") 取回原始事件
 ```
 
 ## 配置

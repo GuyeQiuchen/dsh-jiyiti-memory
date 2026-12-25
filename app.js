@@ -51,6 +51,8 @@ import { runRawPages } from './lib/raw-pages.js'
 import { collectRawMaterial, groupRawMaterial } from './lib/raw-material.js'
 
 const DEFAULTS = {
+  // 1.2.1-OA：默认只注册一个 mem_call 统一工具（action + args）；要回旧 18 个独立工具写 'legacy'。
+  toolMode: 'unified',
   // 人格从哪来：inline = 插件注入（默认，现状）；preset = 由 agent preset 提供，插件不再注入。
   // 2026-11-28 加这个开关是为了「搬家」：切换只改配置，不用去删三处代码。
   personaMode: 'inline',
@@ -318,7 +320,7 @@ class Store {
 
   personaLine() {
     const soul = this.read('SOUL.md')
-    // 名字和称呼随时会换，留给记忆库；人格基干不在这里拼，它单独一行、固定在代码里
+    // 名字和称呼随时会换，留给记忆库；人格正文由 personaText 从同一页另读。
     // 模板写的是「名字：」「称呼：」，老页可能带「我的名字**：」；两种都认
     const nameMatch = soul ? soul.match(/^(?:[-*]\s*)?(?:\*\*)?(?:我的)?名字(?:\*\*)?[：:]\s*(.+)$/m) : null
     const callMatch = soul ? soul.match(/^(?:[-*]\s*)?(?:\*\*)?(?:你的)?称呼(?:\*\*)?[：:]\s*(.+)$/m) : null
@@ -367,15 +369,14 @@ class Store {
       /^(?:[-*]\s*)?(?:\*\*)?(?:你的)?称呼(?:\*\*)?[：:]/,
       /^这里是给记忆库改的/,
     ]
-    // 小标题只是页里的分节记号，不是人设内容；整段压成一行（boot 是一行一条的结构）。
+    // 小标题只是页里的分节记号，不是人设内容；保留原行换行，不再压成一行。
     body = body.split(/\r?\n/)
-      .filter((line) => {
-        const text = line.trim()
+      .map((line) => line.trim().replace(/\s+/g, ' '))
+      .filter((text) => {
         if (text === '' || text.startsWith('#')) return false
         return !drop.some((pattern) => pattern.test(text))
       })
-      .join(' ')
-      .replace(/\s+/g, ' ')
+      .join('\n')
       .trim()
     if (body === '') return ''
     // 预算按 token 给（主人 2026-12-11：上限 2,000 token）。中文按 ~1.7 字符/token 折算，

@@ -1,6 +1,6 @@
 # dsh-jiyiti-memory
 
-> English: Compact long-term memory for DeepSeek Harness. One small boot block, separately budgeted house rules and recent growth, and on-demand recall tools; memory pages stay on disk and are never injected wholesale.
+> English: Compact long-term memory for DeepSeek Harness. One small boot block, separately budgeted house rules and recent growth, and on-demand recall tools; memory pages stay on disk and are never injected wholesale. Since 1.2.1-OA all 18 memory tools are exposed through one unified entry, `mem_call(action, args)`, with `help` and `advanced` escape hatches.
 
 给 DeepSeek Harness 的一条会记事的鱼：新开一个对话，它不用从零认识你。
 
@@ -34,6 +34,28 @@
 
 家规有自己的一份字数预算，不会跟人格抢位置。装的人自己长自己的内容，这个包本身是空的。
 
+## 统一工具入口 `mem_call`（1.2.1-OA）
+
+以前注册 18 个独立工具，描述加参数 schema 约 5,280 字符，每轮都在占上下文。1.2.1-OA 起默认只注册 **一个** `mem_call`，把「找 / 写 / 整理 / 诊断」四组动作收进 `action`，参数走 `args`（也兼容直接平铺）：
+
+```js
+mem_call({ action: "recall", query: "小切阈值" })
+mem_call({ action: "log", args: { title: "标题", text: "正文", source: "seq 1-2" } })
+mem_call({ action: "rule", args: { op: "add", short: "别加后缀" } })
+mem_call({ action: "inspect", args: { op: "audit" } })
+```
+
+| 分组 | action | 对应旧工具 |
+|---|---|---|
+| 找 | `recall` / `seq` / `live` / `log` / `page` | `mem_recall` / `mem_seq` / `mem_live` / `mem_log` / `mem_page` |
+| 写 | `rule`（`op: add\|status`） | `rule_add` / `rule_status` |
+| 整理 | `drafts`（`op: list\|apply\|drop`）/ `consolidate` / `harvest` / `diary` | `mem_drafts` / `mem_consolidate` / `mem_harvest` / `mem_diary` |
+| 诊断 | `inspect`（`op: status\|records\|audit\|conflicts`）/ `lifecycle`（`op: supersede\|archive\|expire`）/ `migrate` / `rebuild` | `mem_status` / `mem_records` / `mem_audit` / `mem_conflicts` / `mem_lifecycle` / `mem_migrate` / `raw_rebuild` |
+
+- 忘了怎么调：`mem_call({ action: "help" })` 列全部动作；`mem_call({ action: "help", args: { name: "page" } })` 看单个动作参数（旧工具名也能查）。
+- 应急调用旧原语：`mem_call({ action: "advanced", args: { name: "mem_lifecycle", args: { action: "archive", id: "r1" } } })`，底层逻辑完全没改。
+- 配置里把 `toolMode` 写成 `legacy` 可以退回原来的 18 个独立工具；默认 `unified`。
+
 ## 怎么装
 
 ### npm（推荐）
@@ -42,7 +64,7 @@
 dsh plugin --profile web add dsh-jiyiti-memory
 ```
 
-当前源码版本是 `1.2.0`。npm 上可能还是旧版，装之前先 `npm view dsh-jiyiti-memory version` 确认。装完重启 DSH。
+当前源码版本是 `1.2.1-OA`（基于 1.2.1 的统一工具外壳改动）。npm 上可能还是旧版，装之前先 `npm view dsh-jiyiti-memory version` 确认。装完重启 DSH。
 
 ### 本地 tgz / 源码
 
@@ -80,7 +102,7 @@ rawPageMaxChars: 6000
 rawPageMaxTurns: 20
 ```
 
-`off` 关闭；`shadow` 只计算不落页；`on` 才写（默认）。页面是原文源，SQLite（`node:sqlite` + FTS5）只是可重建索引；检索统一走 `mem_recall`：知识页 BM25 + 原话节 FTS5，RRF 融合后返回带 `knowledge / raw` 标签的结果。原话默认只查当前会话；要跨会话看分支/其他窗口，传 `sessions: all`。详细边界见 [docs/RAW-PAGES.md](docs/RAW-PAGES.md) 和 [docs/HYBRID-SEARCH.md](docs/HYBRID-SEARCH.md)。
+`off` 关闭；`shadow` 只计算不落页；`on` 才写（默认）。页面是原文源，SQLite（`node:sqlite` + FTS5）只是可重建索引；检索统一走 `mem_call(action:"recall", query, ...)`（旧名 `mem_recall` 仍可用 `advanced` 调用）：知识页 BM25 + 原话节 FTS5，RRF 融合后返回带 `knowledge / raw` 标签的结果。默认先查当前会话，不够时再从其他会话补位；旧会话原话最多补 3 条并标「旧会话」，要只看当前或看全部可显式传 `sessions: current` / `all`。详细边界见 [docs/RAW-PAGES.md](docs/RAW-PAGES.md) 和 [docs/HYBRID-SEARCH.md](docs/HYBRID-SEARCH.md)。
 
 ## 跟压缩插件怎么配合
 
@@ -91,11 +113,11 @@ rawPageMaxTurns: 20
 ## 它能做什么
 
 - 每轮注入一小段：你是谁、它的名字、你的规矩、索引前 10 页、最近一条日志
-- 你说一句规矩，它自己记下，不用重开对话；家规注入区和修正记录表由 `rule_add` 一起写
+- 你说一句规矩，它自己记下，不用重开对话；家规注入区和修正记录表由 `mem_call(action:"rule", op:"add")` 一起写
 - 需要旧事时按关键词翻页，不把整库都塞进上下文
 - 压缩之后把「可能被压丢的约束」记成待核清单，整理时摆出来让 AI 判断，不每轮刷屏
 - 记录层是记忆根下的 `.memory/records.jsonl`；记忆根为 `~/.memory` 时实际在 `~/.memory/.memory/records.jsonl`
-- 整理有草案时，boot 里会多一行「草案 N 份待处理」，用 `mem_drafts` 取；引擎只摆材料（变更表 / 同题簇 / 冲突），写回仍由 AI 或你决定
+- 整理有草案时，boot 里会多一行「草案 N 份待处理」，用 `mem_call(action:"drafts", op:"list")` 取；引擎只摆材料（变更表 / 同题簇 / 冲突），写回仍由 AI 或你决定
 - 你在对话里用代号（`BC`、`鲫鱼`…）时，可以在 `identity/aliases.md` 里登记；出现代号的**那一轮**会提示一行「BC = billion-context」，不改 system prompt、不动前缀缓存，同一代号一天只提一次
 
 ## 它做不到什么
@@ -120,6 +142,13 @@ rawPageMaxTurns: 20
 
 ## 变更
 
+**1.2.1-OA（2026-12-25）**
+
+- 新增单一高层入口 `mem_call`：18 个记忆工具收拢为「找 / 写 / 整理 / 诊断」四组 `action`，支持 `help` 与 `advanced` 旧原语应急调用；工具描述 + schema 从约 5,280 字符降到约 1,320 字符（约 -75%）。
+- 宿主提示文案（boot / alarm / diary / drafts / auto-interval）同步改为 `mem_call(...)` 调用示例。
+- 新增 `toolMode` 配置：默认 `unified`，写 `legacy` 可回退旧 18 个独立工具；业务实现与存储格式未改。
+- 新增 `test/unified-tools.test.mjs` 11 项回归；细节见 [docs/CHANGES-1.2.1-OA.md](docs/CHANGES-1.2.1-OA.md)。
+
 **1.2.1（2026-12-14）**
 
 - 不再限制宿主版本：`engines.dsh` 与三个 `@deepseek-ai/dsh-*` peer 从 `^0.2.2-rc.1` 改成 `*`，
@@ -131,7 +160,7 @@ rawPageMaxTurns: 20
 ## 开发与测试
 
 ```sh
-node --test test/*.mjs                             # 26 个文件 / 185 项
+node --test test/*.mjs                             # 27 个文件 / 199 项
 node --test test/raw-pages.test.mjs                # 单个文件
 node --test --test-name-pattern="boot" test/*.mjs  # 按用例名筛
 node tools/eval.mjs                                # 检索尺子：100 正例 + 15 负例 + 10 跨页
@@ -149,7 +178,7 @@ lib/engine/           检索与拒答内核：纯函数 + CONTRACT.md + 方向�
 docs/                 设计、机制、逐版变更记录
 locale/               zh / en 界面文案
 tools/                eval.mjs 检索尺子、replay-survival.mjs 约束存活回放
-test/                 26 个文件 / 185 项
+test/                 27 个文件 / 199 项
 install.sh|ps1        安装：真目录、时间戳备份
 uninstall.sh|ps1      卸载
 cordis.patch.yml      插件条目

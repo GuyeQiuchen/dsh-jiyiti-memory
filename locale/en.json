@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Fish memory (compact)",
-    "description": "One small memory block per session instead of a full dump: persona read from SOUL.md (none if the page has no persona section), house rules plus one hard rule, top index entries and recent log, with on-demand recall tools.",
+    "description": "One small memory block per session instead of a full dump: persona read from SOUL.md (none if the page has no persona section), house rules plus one hard rule, top index entries and recent log; recall, write, consolidate and diagnostics are all exposed through one unified mem_call(action, args) entry.",
     "detail": "docs/DETAIL.md"
   }
 }

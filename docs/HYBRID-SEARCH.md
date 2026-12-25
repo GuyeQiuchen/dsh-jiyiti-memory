@@ -2,7 +2,7 @@
 
 ## 一个入口
 
-`mem_recall` 是唯一检索工具。两个索引仍分开存：
+`mem_call(action:"recall")`（旧名 `mem_recall`，统一入口见 `README.md`）是唯一检索工具。两个索引仍分开存：
 
 ```text
 知识页      projects / identity / journal   BM25
@@ -53,19 +53,23 @@ k               60
 
 ## 会话区分
 
-同一个记忆根会被多个窗口写。默认只返回**当前会话**的内容：
+同一个记忆根会被多个窗口写。默认是 `auto`：先查**当前会话**，当前会话的结果不够（没到 `maxRecallResults`）时，再从其他会话补位。
 
 ```text
-原话      按 journal/raw/<当前会话短id>/ 过滤
-知识页    按记录里的 session 过滤；全部属于别的会话的页不返回
+原话      当前会话优先；其他会话补位时最多补 3 条，排在当前结果之后，并标「旧会话」和日期
+知识页    当前会话优先；其他会话的页在补位时按检索顺序加入，排在当前结果之后并标「旧会话」
 旧页      没有 session 记录的仍按共享页处理
 ```
 
-要跨会话，显式传参数：
+知识页不适用原话那条 3 条上限，补位时按检索顺序加入，直到总结果达到上限。
+
+要看当前或全部，显式传参数：
 
 ```text
-mem_recall(query, sessions: "all")       跨所有会话
-mem_recall(query, sessions: "ca07c6d5")  指定会话
+mem_call({ action: "recall", query, sessions })           默认 auto，当前会话优先，不够再补其他会话
+mem_call({ action: "recall", query, sessions: "current" })   只查当前会话
+mem_call({ action: "recall", query, sessions: "all" })       跨所有会话
+mem_call({ action: "recall", query, sessions: "ca07c6d5" })  指定会话
 ```
 
 结果带标签，跨会话时也能看出出处：
@@ -73,6 +77,7 @@ mem_recall(query, sessions: "ca07c6d5")  指定会话
 ```text
 ## 知识：journal/2026-12-02.md · 会话 ca07c6d5
 ## 原话：turn 17（seq 719-767） · 会话 ca07c6d5
+## 原话：turn 3（seq 88-90） · 旧会话 · 会话 87654321 · 2026-12-18
 ```
 
 ## 输出
@@ -92,14 +97,14 @@ mem_recall(query, sessions: "ca07c6d5")  指定会话
 - 知识页：按 markdown 小标题切节，给节标题 + 那一节的开头，上限 600 字 / 12 行；页里没有小标题时退回命中那几行。
 - 原话节：给命中的那一节的第一句；若这一节里有你说话，先给你那一方，再补另一方的开头。
 
-都不返回整页或整轮，细节用 `mem_seq` 按 seq 取。
+都不返回整页或整轮，细节用 `mem_call(action:"seq")`（旧名 `mem_seq`）按 seq 取。
 
 ## 工具边界
 
 ```text
-mem_recall     唯一检索入口（知识 + 原话）
-mem_seq        按 seq 读原始事件
-raw_rebuild    只管重建索引，不参与检索
+recall         唯一检索入口（`mem_call(action:"recall")`，知识 + 原话）
+seq            按 seq 读原始事件（`mem_call(action:"seq")`）
+rebuild        只管重建索引，不参与检索（`mem_call(action:"rebuild")`，旧名 `raw_rebuild`）
 ```
 
 `raw_rebuild` 保留为维护工具，正常检索不会用到。

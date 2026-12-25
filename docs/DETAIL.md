@@ -5,7 +5,7 @@
 ## 为什么
 
 旧做法每轮注入整页协议和索引，一次 8–9 KB，十几轮就吃掉四成上下文。
-这里只注入决策要用的信号：人设、名字、家规、索引前几行、最近一条动态、一句「细节用 mem_recall」。
+这里只注入决策要用的信号：人设、名字、家规、索引前几行、最近一条动态、一句「细节用 mem_call」。
 
 ## 开机注什么
 
@@ -25,23 +25,24 @@
 
 ## 工具
 
-写页必须带坐标。`mem_page` 的 `source` 只认四种：`seq 123-456`、`file path:line`、`tool name @ time`、`journal YYYY-MM-DD`。
+1.2.1-OA 起默认只注册一个统一入口 `mem_call(action, args)`，全部动作按「找 / 写 / 整理 / 诊断」分组；旧 18 个工具名仍可用 `mem_call({ action: "advanced", args: { name: "mem_recall", ... } })` 应急调用。配置 `toolMode: "legacy"` 可整体回退旧工具列表。
+
+写页必须带坐标。`page` 的 `source` 只认四种：`seq 123-456`、`file path:line`、`tool name @ time`、`journal YYYY-MM-DD`。
 序号会去会话日志核对，可选 `quote` 还得真在原文里；核不了只记 warning，不拦写页。
 
-| 工具 | 作用 |
+| action | 作用 |
 | --- | --- |
-| `mem_recall` | 按关键词检索，只看命中的页与节 |
-| `mem_log` | 往 `log.md` 追加一条带日期的记录 |
-| `mem_page` | 往某页末尾追加（自动建页） |
-| `mem_harvest` | 抽最近会话里主人亲手打的字，只读 |
-| `mem_consolidate` | 生成整理工作单：log、页面、未进索引的页、久没动的页 |
-| `mem_drafts` | 取待处理的整理草案 |
-| `mem_status` | 看 boot 字符数、页数、记录数、最近一条 |
-| `mem_records` / `mem_lifecycle` | 查记录 / 改记录状态（只改 sidecar） |
-| `mem_audit` / `mem_migrate` | 查记录层是否对得上 / 补 legacy 记录 |
-| `mem_conflicts` | 找内容高度重叠的节 |
-| `mem_diary` | 写完日记打点，让「该写日记」那行消失 |
-| `rule_add` / `rule_status` | 追加家规 / 看预算占用 |
+| `recall` / `seq` / `live` | 按关键词检索命中的页与节 / 按 seq 读原文 / 看并行会话近况 |
+| `log` / `page` | 往 `log.md` 追加一条带日期的记录 / 往某页末尾追加（自动建页） |
+| `rule`（`op: add\|status`） | 追加家规 / 看预算占用 |
+| `drafts`（`op: list\|apply\|drop`） | 取、应用或丢弃待处理的整理草案 |
+| `consolidate` | 生成整理工作单：log、页面、未进索引的页、久没动的页 |
+| `harvest` | 抽最近会话里主人亲手打的字，只读 |
+| `diary` | 写完日记打点，让「该写日记」那行消失 |
+| `inspect`（`op: status\|records\|audit\|conflicts`） | 看状态 / 查记录 / 查记录层是否对得上 / 找内容高度重叠的节 |
+| `lifecycle`（`op: supersede\|archive\|expire`） | 改记录状态（只改 sidecar） |
+| `migrate` / `rebuild` | 补 legacy 记录 / 从原话页重建索引 |
+| `help` / `advanced` | 列出动作与参数 / 按旧工具名应急调用原语 |
 
 记录层在记忆根下的 `.memory/records.jsonl`（记忆根是 `~/.memory` 时就是 `~/.memory/.memory/records.jsonl`）。
 召回会剔除 `archived`、`superseded`、`expired` 和已过期的节，同页其他节照常召回。
@@ -64,8 +65,8 @@ rawPageMaxChars: 6000
 rawPageMaxTurns: 20
 ```
 
-Markdown 是原文源，SQLite（FTS5）只是可重建的索引。检索统一走 `mem_recall`：知识页用 BM25，原话节用 FTS5，融合后带 `knowledge` / `raw` 标签。
-原话默认只查当前会话，跨会话要传 `sessions: all`。
+Markdown 是原文源，SQLite（FTS5）只是可重建的索引。检索统一走 `mem_call(action:"recall", ...)`（旧名 `mem_recall`）：知识页用 BM25，原话节用 FTS5，融合后带 `knowledge` / `raw` 标签。
+默认先查当前会话，不够时从其他会话补位（旧会话原话最多补 3 条）；只看当前或跨全部用 `sessions: current` / `all`。
 
 ## 压缩后写区间页（默认开）
 
@@ -76,7 +77,7 @@ Markdown 是原文源，SQLite（FTS5）只是可重建的索引。检索统一�
 
 ## 整理
 
-- **工作单**：`mem_consolidate` 摆材料（log、页面、未进索引、久没动），判断仍由模型做。
+- **工作单**：`mem_call(action:"consolidate")` 摆材料（log、页面、未进索引、久没动），判断仍由模型做。
 - **草案**：到期（默认 24 小时）自动生成 A/B/C 草案，boot 只留一行「整理草案 N 份待处理」。
 - **索引体检**：只报不改——页在硬盘没进索引、索引指向不存在的页、同一页登记两遍。
 - **日记**：到期提醒写当天日记；整理没做完就让路，等下一轮。

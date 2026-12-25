@@ -196,7 +196,7 @@ test('mem_recall 融合知识页与原话节；raw_rebuild 仍可重建', async 
 })
 
 
-test('原话检索默认只查当前会话，sessions=all 才跨会话', async () => {
+test('原话检索默认 auto：当前会话优先，旧会话补位；current 只查当前，all 跨会话', async () => {
   const { store, cleanup } = fresh()
   try {
     const main = { id: 'session-main-12345678', snapshotEvents: () => turnEvents(1, '共同词 主会话原话', '主回答') }
@@ -205,11 +205,25 @@ test('原话检索默认只查当前会话，sessions=all 才跨会话', async (
     await runRawPages({ store, session: branch, event: { data: { turn: 1 } }, config: { rawPageTargetChars: 1, rawPageMaxTurns: 1 }, mode: 'on' })
     store.activeSession = main.id
     const search = buildTools({ store, settings: {} }).find((tool) => tool.name === 'mem_recall')
-    const current = JSON.parse((await search.execute({ query: '共同词' })).text)
-    assert.equal(current.status, 'ok')
+
+    const auto = JSON.parse((await search.execute({ query: '共同词' })).text)
+    assert.equal(auto.status, 'ok')
+    assert.match(auto.result, /主会话原话/)
+    assert.match(auto.result, /分会话原话/)
+    assert.match(auto.result, /旧会话/)
+    assert.ok(auto.result.indexOf('主会话原话') < auto.result.indexOf('分会话原话'), '当前会话应排在旧会话前面')
+    assert.match(auto.result, /会话 12345678/)
+    assert.match(auto.result, /会话 87654321/)
+
+    const current = JSON.parse((await search.execute({ query: '共同词', sessions: 'current' })).text)
     assert.match(current.result, /主会话原话/)
     assert.doesNotMatch(current.result, /分会话原话/)
-    assert.match(current.result, /会话 12345678/)
+
+    store.config.maxRecallResults = 1
+    const filled = JSON.parse((await search.execute({ query: '共同词' })).text)
+    assert.match(filled.result, /主会话原话/)
+    assert.doesNotMatch(filled.result, /分会话原话/, '当前会话已经填满结果时不该再补旧会话')
+    store.config.maxRecallResults = 6
 
     const all = JSON.parse((await search.execute({ query: '共同词', sessions: 'all' })).text)
     assert.match(all.result, /主会话原话/)
@@ -221,7 +235,45 @@ test('原话检索默认只查当前会话，sessions=all 才跨会话', async (
 })
 
 
-test('知识页按记录里的会话区分：分会话页默认不混入当前会话', async () => {
+test('auto 补位时旧会话原话最多补 3 条', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    for (let i = 1; i <= 4; i += 1) {
+      const session = { id: `session-branch-0000000${i}`, snapshotEvents: () => turnEvents(1, `共同词 分线${i}`, '回答') }
+      await runRawPages({ store, session, event: { data: { turn: 1 } }, config: { rawPageTargetChars: 1, rawPageMaxTurns: 1 }, mode: 'on' })
+    }
+    store.activeSession = 'session-main-99999999'
+    const search = buildTools({ store, settings: {} }).find((tool) => tool.name === 'mem_recall')
+    const auto = JSON.parse((await search.execute({ query: '共同词' })).text)
+    assert.equal((auto.result.match(/## 原话：/g) ?? []).length, 3)
+    assert.equal((auto.result.match(/旧会话/g) ?? []).length, 3)
+  } finally {
+    cleanup()
+  }
+})
+
+
+test('auto 补位时知识页不适用旧会话原话的 3 条上限', async () => {
+  const { store, cleanup } = fresh()
+  try {
+    const heading = '[2026-12-02] 补位结论'
+    for (let i = 1; i <= 4; i += 1) {
+      const page = `projects/branch-${i}.md`
+      store.storage.write(page, `# branch-${i}\n\n## ${heading}\n共同词 知识${i}\n`)
+      appendRecord(store.root, makeRecord({ page, heading, session: `session-branch-0000000${i}` }))
+    }
+    store.activeSession = 'session-main-99999999'
+    const search = buildTools({ store, settings: {} }).find((tool) => tool.name === 'mem_recall')
+    const auto = JSON.parse((await search.execute({ query: '共同词' })).text)
+    assert.equal((auto.result.match(/## 知识：/g) ?? []).length, 4)
+    assert.equal((auto.result.match(/旧会话/g) ?? []).length, 4)
+  } finally {
+    cleanup()
+  }
+})
+
+
+test('知识页默认 auto：当前会话优先，旧会话补位；current 只查当前', async () => {
   const { store, cleanup } = fresh()
   try {
     const heading = '[2026-12-02] 共同结论'
@@ -231,10 +283,16 @@ test('知识页按记录里的会话区分：分会话页默认不混入当前�
     appendRecord(store.root, makeRecord({ page: 'projects/branch.md', heading, session: 'session-branch-87654321' }))
     store.activeSession = 'session-main-12345678'
     const search = buildTools({ store, settings: {} }).find((tool) => tool.name === 'mem_recall')
-    const current = JSON.parse((await search.execute({ query: '共同词' })).text)
+
+    const auto = JSON.parse((await search.execute({ query: '共同词' })).text)
+    assert.match(auto.result, /主会话知识/)
+    assert.match(auto.result, /分会话知识/)
+    assert.match(auto.result, /旧会话/)
+    assert.ok(auto.result.indexOf('主会话知识') < auto.result.indexOf('分会话知识'), '当前会话应排在旧会话前面')
+
+    const current = JSON.parse((await search.execute({ query: '共同词', sessions: 'current' })).text)
     assert.match(current.result, /主会话知识/)
     assert.doesNotMatch(current.result, /分会话知识/)
-    assert.match(current.result, /会话 12345678/)
 
     const all = JSON.parse((await search.execute({ query: '共同词', sessions: 'all' })).text)
     assert.match(all.result, /主会话知识/)

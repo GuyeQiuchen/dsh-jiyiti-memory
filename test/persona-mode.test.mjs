@@ -60,3 +60,22 @@ test('personaMaxTokens 截断：超长按 token 折算成字符截尾', () => {
   assert.ok(line.endsWith('…'), '截断要有省略号')
   assert.ok(line.length < 200, `50 token 不该给出 ${line.length} 字`)
 })
+
+test('人格正文保留换行，不压成一行', () => {
+  writeFileSync(soulPath, [
+    '名字：阿记',
+    '称呼：主人',
+    '',
+    '## 人格',
+    '',
+    '第一句。',
+    '第二句。',
+    '',
+    '## 备注',
+    '不进上下文。',
+  ].join('\n'))
+  const boot = new Store(root, {}).bootTextSync()
+  assert.match(boot, /· 第一句。\n第二句。/)
+  assert.doesNotMatch(boot, /第一句。 第二句。/)
+  assert.doesNotMatch(boot, /不进上下文/)
+})

@@ -12,15 +12,17 @@ import { rank, answerable, parseLogEntries, draftConsolidation, draftMarkdown } 
 // —— 取原料模块（可删）：删掉这一行、lib/harvest.js 和 mem_harvest 工具即可
 import { harvest } from './lib/harvest.js'
 // —— 整理提醒模块（可删）：删掉这一行、lib/tidy.js、boot 里那一段和 markTidy 那行即可
-import { tidyDue, tidyLine, markTidy } from './lib/tidy.js'
+import { tidyDue, markTidy } from './lib/tidy.js'
 // —— 日记提醒模块（可删）：删掉这一行、lib/diary.js、boot 里那一段和 mem_diary 工具即可
-import { diaryLine, markDiary, diaryPageOf } from './lib/diary.js'
+import { markDiary, diaryPageOf } from './lib/diary.js'
 // —— 整理模块（可删）：删掉这一行、lib/consolidate.js 和 mem_consolidate 工具即可
 import { buildWorklist } from './lib/consolidate.js'
 // —— 主动唤醒（可删）：删掉这一行、lib/wake.js、boot 里那段和 apply 里两个钩子即可
 import { dropWake, wakeLine } from './lib/wake.js'
 // —— 定时叫醒（可删）：删掉这一行、lib/alarm.js、inject 里的 'schedule' 和 apply 里那一段即可
-import { clearPendingWake, ensureAlarm, ensureDiaryAlarm, ensureTidyAlarm, markActive, markMessage, nudgeDiary, nudgeTidy, readPendingWake, tickAlarms } from './lib/alarm.js'
+import { clearPendingWake, ensureAlarm, markActive, markMessage, readPendingWake, tickAlarms } from './lib/alarm.js'
+// —— 夜间追加（可删）：回合收尾时以 steer 追加「整理 + 日记」一步，不再用 schedule 叫醒
+import { isNightlyTriggerKind, markNightly, nightlyPrompt, planNightly, turnTriggerKind } from './lib/nightly.js'
 // —— 索引体检模块（可删）：删掉这一行、lib/indexcheck.js、appendPage 里的 hint 和 checkIndex 即可
 import { indexPaths } from './lib/indexcheck.js'
 import { buildTools } from './lib/tools/register.js'
@@ -518,7 +520,7 @@ class Store {
 
   // 2026-11-28 P3-S4：实现在 lib/boot.js。
   bootTextSync(options = {}) {
-    return bootTextSync(this, { personaText: this.personaText(), wakeLine, moodLineWithin, tidyDue, tidyLine, diaryLine, oldPageLine, compactionLine, bumpMetric, clip, draftLine, personaMode: String(this.config?.personaMode ?? 'inline'), autoConsolidate: options.autoConsolidate !== false })
+    return bootTextSync(this, { personaText: this.personaText(), wakeLine, moodLineWithin, tidyDue, oldPageLine, compactionLine, bumpMetric, clip, draftLine, personaMode: String(this.config?.personaMode ?? 'inline'), autoConsolidate: options.autoConsolidate !== false })
   }
 
 
@@ -875,8 +877,6 @@ export function apply(ctx, config = {}) {
               alarmed.add(sid)
               const scheduleService = typeof ctx.get === 'function' ? ctx.get('schedule') : undefined
               ensureAlarm(scheduleService, sid, store.root).catch(() => {})
-              ensureTidyAlarm(scheduleService, sid, store.root).catch(() => {})
-              ensureDiaryAlarm(scheduleService, sid, store.root).catch(() => {})
             }
           } catch {
             /* 建不出任务不影响这一轮 */
@@ -886,14 +886,6 @@ export function apply(ctx, config = {}) {
             return
           }
           if (event?.type !== 'turn/end') return
-          // 整理到期就在这一轮末尾投一条，下一轮开头就是整理
-          try {
-            const scheduleService = typeof ctx.get === 'function' ? ctx.get('schedule') : undefined
-            nudgeTidy(scheduleService, store.root, store.config).catch(() => {})
-            nudgeDiary(scheduleService, store.root, store.config).catch(() => {})
-          } catch {
-            /* 催不到就等下次到期 */
-          }
           // 被叫醒的那一轮先记账：做不做都要付代价，混过去下次要等更久
           if (readPendingWake(store.root) > 0) {
             dropWake(store.root, turnTools >= 3 ? 'long' : 'wake', store.activeSession)
@@ -908,6 +900,55 @@ export function apply(ctx, config = {}) {
           turnTools = 0
         } catch {
           /* 数不清就不扣 */
+        }
+      }),
+    )
+  }
+
+  // —— 夜间整理+日记（可删）：只在回合自然收尾时追加一步。
+  // 用 agent/turn-stopping 的 agent.steer：回答已经给出，不会插进用户正在等的那段回复。
+  if (alarmOn && typeof ctx.on === 'function') {
+    ctx.effect(() =>
+      ctx.on('agent/turn-stopping', async (payload) => {
+        try {
+          const agent = payload?.agent
+          if (!agent || typeof agent.steer !== 'function') return
+          if (payload?.signal?.aborted) return
+          // 子代理的回合不追加夜间步骤；它们没有主会话的记忆工作，不能消耗当天这一次。
+          if (Number(agent.session?.header?.delegationDepth ?? 0) > 0) return
+          // 用户已经有下一句话在排队时让路：追加步骤不抢用户的下一轮。
+          const pendingTurns = agent.inbox?.nextTurn
+          if (Array.isArray(pendingTurns) && pendingTurns.length > 0) return
+          const plan = planNightly(store.root, {
+            now: Date.now(),
+            session: String(agent.id ?? agent.session?.id ?? store.activeSession ?? ''),
+            turn: payload?.turn ?? 0,
+            config: store.config,
+            readPage: (rel) => store.read(rel),
+          })
+          if (!plan) return
+          // 只认普通用户回合和定时任务回合；其它注入不触发夜间追加。
+          let events = []
+          try {
+            events = Array.isArray(agent.session?.events) ? agent.session.events : []
+            if (events.length === 0 && typeof agent.session?.snapshotEvents === 'function') {
+              const snapshot = agent.session.snapshotEvents()
+              if (Array.isArray(snapshot)) events = snapshot
+            }
+          } catch {
+            events = []
+          }
+          if (!isNightlyTriggerKind(turnTriggerKind(events, payload?.turn))) return
+          // 宿主模块按需取：没有宿主依赖的测试环境仍能加载这个包。
+          const { createUserMessage } = await import('@deepseek-ai/dsh-llm')
+          const message = createUserMessage({
+            content: [{ type: 'text', text: nightlyPrompt(plan) }],
+            source: { kind: 'dsh-jiyiti-memory', form: 'notice', summary: '夜间整理与日记' },
+          })
+          agent.steer(message)
+          markNightly(store.root, plan)
+        } catch (error) {
+          console.warn(`[dsh-jiyiti-memory] nightly step failed: ${String(error?.message ?? error)}`)
         }
       }),
     )

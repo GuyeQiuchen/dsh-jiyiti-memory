@@ -54,7 +54,7 @@ test('boot 超预算时保住人格与家规，不为情绪行砍掉前缀', () 
   ].join('\n'), 'utf8')
   const deps = {
     personaText: '人格基干', wakeLine: () => '', moodLineWithin: () => '· 情绪：平静（可以做事）',
-    tidyDue: () => ({ due: false }), tidyLine: () => '', diaryLine: () => '', oldPageLine: () => '',
+    tidyDue: () => ({ due: false }), oldPageLine: () => '',
     compactionLine: () => '', bumpMetric: () => {}, draftLine: () => '',
   }
   const text = bootTextSync(store, { ...deps, clip: (t, n) => String(t).slice(0, n) })
@@ -97,8 +97,8 @@ test('status 的 indexEntries 数真实条数，不被展示上限截断', () =>
 test('缺 CORE_PERSONA 时不往 boot 塞 undefined', () => {
   const { store } = fresh()
   const deps = {
-    wakeLine: () => '', moodLineWithin: () => '', tidyDue: () => ({ due: false }), tidyLine: () => '',
-    diaryLine: () => '', oldPageLine: () => '', compactionLine: () => '', bumpMetric: () => {}, draftLine: () => '',
+    wakeLine: () => '', moodLineWithin: () => '', tidyDue: () => ({ due: false }),
+    oldPageLine: () => '', compactionLine: () => '', bumpMetric: () => {}, draftLine: () => '',
   }
   const text = store.bootTextSync(deps)
   assert.ok(!text.includes('· undefined'))
